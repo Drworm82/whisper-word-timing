@@ -312,6 +312,12 @@ def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path) ->
             except subprocess.TimeoutExpired:
                 proc.kill()
 
+        # Finalize the last provisional block when the stream ends or is
+        # interrupted. This is the only point where it becomes permanent.
+        if previous_block:
+            write_block(previous_block, transcript_path)
+            previous_block = ""
+
     return proc.returncode or 0
 
 
