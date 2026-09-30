@@ -239,7 +239,7 @@ def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path) ->
 
     cmd = [
         str(exe), "-m", str(model), "-l", "es", "-c", str(capture_device),
-        "-t", "4", "--step", "1000", "--length", "10000", "--keep", "1000",
+        "-t", "4", "--step", "1000", "--length", "6000", "--keep", "1000",
         "-nf",
     ]
     print("Comando:", " ".join(cmd), flush=True)
