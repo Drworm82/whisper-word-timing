@@ -38,7 +38,22 @@ def clean_text(text: str) -> str:
 
 def is_bad_hallucination(text: str) -> bool:
     low = text.casefold()
-    return any(phrase in low for phrase in BAD_PHRASES)
+    if any(phrase in low for phrase in BAD_PHRASES):
+        return True
+
+    ws = words(text)
+    if len(ws) >= 6:
+        norm = [norm_word(w) for w in ws]
+        counts = {}
+        for w in norm:
+            counts[w] = counts.get(w, 0) + 1
+        most_common = max(counts.values())
+        # Reject pathological single-word loops such as "Gracias." repeated
+        # many times, while preserving ordinary repeated words in speech.
+        if most_common >= 6 and most_common / len(norm) >= 0.6:
+            return True
+
+    return False
 
 
 def split_sentences(text: str) -> list[str]:
@@ -187,6 +202,13 @@ def selftest() -> None:
     )
     assert p == "módulos del diplomado"
     assert c == "Damos inicio a este acto"
+
+    assert is_bad_hallucination(
+        "Gracias. Gracias. Gracias. Gracias. Gracias. Gracias. Gracias. Gracias."
+    )
+    assert not is_bad_hallucination(
+        "Gracias, gracias por acompañarnos y gracias por estar aquí."
+    )
 
     p, c = reconcile_boundary(
         "la presencia de la Universidad de México",
