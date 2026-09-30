@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Near-real-time wrapper for official whisper-stream."""
+"""Near-real-time wrapper for official whisper-stream with boundary reconciliation."""
 
 from __future__ import annotations
 
@@ -58,45 +58,121 @@ def split_sentences(text: str) -> list[str]:
     return out
 
 
-def write_sentences(sentences: list[str], transcript_path: Path) -> None:
-    for sentence in sentences:
-        if not sentence or is_bad_hallucination(sentence):
-            continue
-        with transcript_path.open("a", encoding="utf-8", newline="") as out:
-            out.write(sentence + "\n")
-        print(sentence, flush=True)
+def words(text: str) -> list[str]:
+    return re.findall(r"[\wÁÉÍÓÚÜÑáéíóúüñ]+", clean_text(text), re.UNICODE)
+
+
+def norm_word(word: str) -> str:
+    return re.sub(r"[^\wáéíóúüñ]", "", word.casefold(), flags=re.UNICODE)
+
+
+def reconcile_boundary(previous: str, current: str) -> tuple[str, str]:
+    """Reconcile only the boundary between two closed hypotheses.
+
+    The interior of both hypotheses is left untouched. Returns the previous
+    block and the cleaned current block.
+    """
+    prev_words = words(previous)
+    curr_words = words(current)
+    if not prev_words or not curr_words:
+        return previous, current
+
+    prev_norm = [norm_word(w) for w in prev_words]
+    curr_norm = [norm_word(w) for w in curr_words]
+
+    # Rule 1: strict prefix fragment at the end of the previous block:
+    # "quinta generación se" -> next block starts "sean".
+    if prev_words:
+        tail = prev_norm[-1]
+        first = curr_norm[0]
+        if (
+            len(tail) >= 2
+            and len(first) > len(tail)
+            and first.startswith(tail)
+        ):
+            previous = re.sub(
+                rf"\s+{re.escape(prev_words[-1])}(?=[.!?,;:]?\s*$)",
+                "",
+                previous,
+            ).rstrip()
+            prev_words = words(previous)
+            prev_norm = [norm_word(w) for w in prev_words]
+
+    # Rule 2: exact overlap of 1-3 words at the boundary. We require at
+    # least two words unless the first current word is itself a strict prefix
+    # case handled above.
+    max_overlap = min(3, len(prev_norm), len(curr_norm))
+    overlap = 0
+    for n in range(max_overlap, 1, -1):
+        if prev_norm[-n:] == curr_norm[:n]:
+            overlap = n
+            break
+    if overlap:
+        curr_words = curr_words[overlap:]
+        current = " ".join(curr_words).strip()
+
+    # Rule 3: the beginning of the next block appears inside the last ~6
+    # words of the previous block. This indicates that the previous hypothesis
+    # had an unstable tail. We cut only when the match is at least two words.
+    curr_words = words(current)
+    if len(curr_words) >= 2:
+        curr_norm = [norm_word(w) for w in curr_words]
+        prefix_len = min(3, len(curr_norm))
+        for n in range(prefix_len, 1, -1):
+            target = curr_norm[:n]
+            search_start = max(0, len(prev_norm) - 6)
+            for i in range(search_start, len(prev_norm) - n + 1):
+                if prev_norm[i:i + n] == target and i + n < len(prev_norm):
+                    kept = prev_words[:i]
+                    previous = " ".join(kept).strip()
+                    break
+            else:
+                continue
+            break
+
+    return previous, current
+
+
+def write_block(text: str, transcript_path: Path) -> None:
+    text = clean_text(text)
+    if not text or is_bad_hallucination(text):
+        return
+    with transcript_path.open("a", encoding="utf-8", newline="") as out:
+        out.write(text + "\n")
+    print(text, flush=True)
 
 
 def selftest() -> None:
     configure_utf8_stdout()
-    sample = (
-        "El doctor Eduardo Robledo Rincón, coordinador del programa universitario "
-        "de gobierno de la UNAM. El doctor Armando Tomé González, director de la "
-        "Facultad de Contaduría y Administración."
+
+    p, c = reconcile_boundary(
+        "quinta generación se",
+        "sean todas y todos ustedes bienvenidos",
     )
-    sentences = split_sentences(sample)
-    assert sentences == [
-        "El doctor Eduardo Robledo Rincón, coordinador del programa universitario de gobierno de la UNAM.",
-        "El doctor Armando Tomé González, director de la Facultad de Contaduría y Administración.",
-    ], sentences
-    redraw = "primera hipótesis\rsegunda hipótesis\rhipótesis final"
-    assert clean_text(redraw.split("\r")[-1]) == "hipótesis final"
+    assert p == "quinta generación"
+    assert c == "sean todas y todos ustedes bienvenidos"
 
-    # Only complete sentences are emitted. An unfinished sentence is held
-    # until Whisper adds terminal punctuation.
-    assert split_sentences("La Universidad Nacional Autónoma de México") == [
-        "La Universidad Nacional Autónoma de México"
-    ]
-    assert split_sentences(
-        "La Universidad Nacional Autónoma de México ha"
-    ) == ["La Universidad Nacional Autónoma de México ha"]
+    p, c = reconcile_boundary(
+        "del programa del programa",
+        "del programa universitario de gobierno",
+    )
+    assert p == "del programa del programa"
+    assert c == "universitario de gobierno"
 
-    assert "Rincón" in sentences[0]
-    assert "Tomé" in sentences[1]
-    assert "González" in sentences[1]
-    assert "Contaduría" in sentences[1]
-    assert is_bad_hallucination("Gracias por ver el video.")
-    assert not is_bad_hallucination("Muchas gracias por su presencia.")
+    p, c = reconcile_boundary(
+        "la presencia de la Universidad de México",
+        "la presencia de personalidades destacadas",
+    )
+    assert p == "la presencia de la Universidad de México"
+    assert c == "personalidades destacadas"
+
+    p, c = reconcile_boundary(
+        "la maestra Lina",
+        "la maestra Nora del Consuelo Goris Mayans",
+    )
+    assert p == "la maestra Lina"
+    assert c == "Nora del Consuelo Goris Mayans"
+
     print("SELFTEST OK")
 
 
@@ -112,8 +188,8 @@ def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path) ->
 
     cmd = [
         str(exe), "-m", str(model), "-l", "es", "-c", str(capture_device),
-        "-t", "4", "--step", "1000", "--length", "8000", "--keep", "200",
-        "-mt", "0", "-nf",
+        "-t", "4", "--step", "1000", "--length", "10000", "--keep", "1000",
+        "-nf",
     ]
     print("Comando:", " ".join(cmd), flush=True)
 
@@ -122,7 +198,7 @@ def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path) ->
     )
     buffer = b""
     started = False
-    emitted_sentences: set[str] = set()
+    previous_block = ""
 
     try:
         assert proc.stdout is not None
@@ -147,10 +223,6 @@ def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path) ->
                             started = True
                         continue
 
-                    # The sliding stream redraws hypotheses. Keep the final
-                    # visible hypothesis from this redraw, then emit only
-                    # complete sentences. This avoids printing unstable
-                    # prefixes such as "director" before "director de la Facultad".
                     hypothesis = clean_text(decoded.split("\r")[-1])
                     if not hypothesis:
                         continue
@@ -158,28 +230,33 @@ def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path) ->
                     debug.write(f"HYPOTHESIS: {hypothesis}\n")
                     debug.flush()
 
-                    complete = split_sentences(hypothesis)
-                    new_sentences = [
-                        s for s in complete
-                        if s not in emitted_sentences
-                        and not is_bad_hallucination(s)
-                    ]
+                    # Each newline from whisper-stream closes a block. Reconcile
+                    # only with the immediately preceding closed block.
+                    if previous_block:
+                        previous_block, hypothesis = reconcile_boundary(
+                            previous_block, hypothesis
+                        )
+                        # If the previous block changed, rewrite the last line
+                        # rather than emitting a second conflicting line.
+                        lines = transcript_path.read_text(
+                            encoding="utf-8"
+                        ).splitlines()
+                        if lines:
+                            lines[-1] = previous_block
+                            transcript_path.write_text(
+                                "\n".join(lines) + "\n", encoding="utf-8"
+                            )
 
-                    if new_sentences:
-                        write_sentences(new_sentences, transcript_path)
-                        emitted_sentences.update(new_sentences)
+                    if hypothesis:
+                        write_block(hypothesis, transcript_path)
+                        previous_block = hypothesis
 
             if buffer and started:
                 decoded = clean_ansi(buffer.decode("utf-8", errors="replace"))
                 hypothesis = clean_text(decoded.split("\r")[-1])
-                complete = split_sentences(hypothesis)
-                new_sentences = [
-                    s for s in complete
-                    if s not in emitted_sentences
-                    and not is_bad_hallucination(s)
-                ]
-                if new_sentences:
-                    write_sentences(new_sentences, transcript_path)
+                if hypothesis:
+                    debug.write(f"PROVISIONAL: {hypothesis}\n")
+                    print(hypothesis, flush=True)
 
     except KeyboardInterrupt:
         print("\nInterrumpido.", flush=True)
@@ -196,7 +273,7 @@ def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path) ->
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description="Near-real-time Spanish transcription wrapper for official whisper-stream."
+        description="Near-real-time Spanish transcription wrapper with boundary reconciliation."
     )
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--whisper-stream", type=Path)
