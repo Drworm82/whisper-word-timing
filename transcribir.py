@@ -281,18 +281,25 @@ def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path) ->
                     debug.write(f"HYPOTHESIS: {hypothesis}\n")
                     debug.flush()
 
-                    # Keep the newest block provisional. Finalize the
-                    # previous block only when the next block arrives, so a
-                    # boundary can correct the previous hypothesis before it
-                    # becomes permanent transcript text.
+                    # Each newline from whisper-stream closes a block.
+                    # Reconcile only with the immediately preceding block.
                     if previous_block:
                         previous_block, hypothesis = reconcile_boundary(
                             previous_block, hypothesis
                         )
-                        if previous_block:
-                            write_block(previous_block, transcript_path)
+                        # If the previous block changed, rewrite the last line
+                        # rather than emitting a second conflicting line.
+                        lines = transcript_path.read_text(
+                            encoding="utf-8"
+                        ).splitlines()
+                        if lines:
+                            lines[-1] = previous_block
+                            transcript_path.write_text(
+                                "\n".join(lines) + "\n", encoding="utf-8"
+                            )
 
                     if hypothesis:
+                        write_block(hypothesis, transcript_path)
                         previous_block = hypothesis
 
             if buffer and started:
@@ -311,12 +318,6 @@ def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path) ->
                 proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 proc.kill()
-
-        # Finalize the last provisional block when the stream ends or is
-        # interrupted. This is the only point where it becomes permanent.
-        if previous_block:
-            write_block(previous_block, transcript_path)
-            previous_block = ""
 
     return proc.returncode or 0
 
