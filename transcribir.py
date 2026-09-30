@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
 """
-Live wrapper for the official whisper-stream executable.
+Near-real-time wrapper for the official whisper-stream executable.
 
-Phase 1 goal:
-- near-real-time transcription during a class;
-- low latency is more important than perfect offline transcription;
-- UTF-8 output for Spanish accents;
-- confirmed text is split into readable sentences when possible.
+Phase 1:
+- low-latency live transcription;
+- UTF-8 Spanish output;
+- sentence-oriented confirmed text.
 
-The official whisper.cpp executable is not modified.
-
-Recommended live configuration:
-  --step 1000 --length 8000 --keep 200 -mt 0 -nf
-
-Phase 2 (after class) should use the recorded OBS audio with whisper-cli
-for the final high-quality transcription and timestamps.
+Phase 2:
+- use the OBS recording with whisper-cli for the final transcription.
 """
 
 from __future__ import annotations
@@ -28,12 +22,9 @@ from pathlib import Path
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 PROMPT_RE = re.compile(r"^\s*\[Start speaking\]\s*$", re.I)
+# Keep the quote characters outside the Python string delimiter.
+SENTENCE_RE = re.compile(r"""(.+?[.!?]+(?:[»”"']+)?)(?=\s+|$)""", re.UNICODE)
 
-# Sentence-ending punctuation. We intentionally do not split on commas or
-# semicolons because Whisper may use them inside a grammatical sentence.
-SENTENCE_RE = re.compile(r"(.+?[.!?]+(?:[»”"']+)?)(?=\s+|$)", re.UNICODE)
-
-# Common silence/video hallucinations. This is deliberately conservative.
 BAD_PHRASES = (
     "subtítulos por la comunidad de amara.org",
     "gracias por ver",
@@ -42,7 +33,6 @@ BAD_PHRASES = (
 
 
 def configure_utf8_stdout() -> None:
-    """Make Python's console output UTF-8 on Windows when possible."""
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
@@ -55,8 +45,7 @@ def clean_ansi(text: str) -> str:
 
 
 def clean_text(text: str) -> str:
-    text = clean_ansi(text)
-    text = text.replace("\x00", "")
+    text = clean_ansi(text).replace("\x00", "")
     return " ".join(text.split()).strip()
 
 
@@ -66,12 +55,6 @@ def is_bad_hallucination(text: str) -> bool:
 
 
 def split_sentences(text: str) -> list[str]:
-    """
-    Split only when Whisper has supplied sentence-ending punctuation.
-
-    If Whisper gives a line without terminal punctuation, keep it as one unit
-    rather than inventing a boundary.
-    """
     text = clean_text(text)
     if not text:
         return []
@@ -87,31 +70,17 @@ def split_sentences(text: str) -> list[str]:
     tail = text[pos:].strip()
     if tail:
         out.append(tail)
-
     return out
 
 
-def write_confirmed(
-    text: str,
-    transcript_path: Path,
-    show_prefix: str = "",
-) -> None:
-    """
-    Write confirmed text as UTF-8, preferably one sentence per line.
-
-    The live stream may confirm a chunk containing several sentences. We split
-    only at punctuation already present in Whisper's output, so formatting
-    cannot change the recognized words.
-    """
+def write_confirmed(text: str, transcript_path: Path) -> None:
     for sentence in split_sentences(text):
         if not sentence or is_bad_hallucination(sentence):
             continue
-
         with transcript_path.open("a", encoding="utf-8", newline="") as out:
             out.write(sentence + "\n")
             out.flush()
-
-        print(f"{show_prefix}{sentence}", flush=True)
+        print(sentence, flush=True)
 
 
 def selftest() -> None:
@@ -132,7 +101,6 @@ def selftest() -> None:
     assert "Tomé" in sentences[1]
     assert "González" in sentences[1]
     assert "Contaduría" in sentences[1]
-
     assert is_bad_hallucination("Gracias por ver el video.")
     assert not is_bad_hallucination("Muchas gracias por su presencia.")
 
@@ -167,8 +135,6 @@ def run_stream(
 
     print("Comando:", " ".join(cmd), flush=True)
 
-    # We read bytes ourselves so UTF-8 decoding is explicit and independent
-    # of the Windows console code page.
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -177,7 +143,6 @@ def run_stream(
     )
 
     buffer = b""
-    last_partial = ""
 
     try:
         assert proc.stdout is not None
@@ -194,33 +159,23 @@ def run_stream(
                 raw.write(chunk)
                 buffer += chunk
 
-                # whisper-stream uses CR to redraw the current hypothesis and
-                # LF when it confirms a line. We keep only the confirmed line
-                # for the transcript file.
                 while b"\n" in buffer:
                     raw_line, buffer = buffer.split(b"\n", 1)
                     line = raw_line.decode("utf-8", errors="replace")
-                    line = clean_ansi(line).rstrip("\r")
-                    line = clean_text(line)
+                    line = clean_text(line.rstrip("\r"))
 
                     if not line or PROMPT_RE.match(line):
                         continue
 
-                    debug.write(f"CONFIRMED: {line}\n")
-                    debug.flush()
-
-                    # Some terminals/streams may leave a CR-delimited partial
-                    # hypothesis before the newline. Use the final visible
-                    # portion as the confirmed text.
                     if "\r" in line:
                         line = line.split("\r")[-1].strip()
 
-                    if line:
-                        write_confirmed(line, transcript_path)
+                    if not line:
+                        continue
 
-                # Keep the incomplete UTF-8-safe bytes for the next read.
-                # We do not attempt to display partial hypotheses here; the
-                # official whisper-stream already handles its live redraw.
+                    debug.write(f"CONFIRMED: {line}\n")
+                    debug.flush()
+                    write_confirmed(line, transcript_path)
 
             if buffer:
                 line = clean_text(buffer.decode("utf-8", errors="replace"))
