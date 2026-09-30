@@ -111,24 +111,28 @@ def reconcile_boundary(previous: str, current: str) -> tuple[str, str]:
         curr_words = curr_words[overlap:]
         current = " ".join(curr_words).strip()
 
-    # Rule 3: the beginning of the next block appears inside the last ~6
-    # words of the previous block. This indicates that the previous hypothesis
-    # had an unstable tail. We cut only when the match is at least two words.
+    # Rule 3: if the next block begins with a phrase that appears inside
+    # the previous block's final ~6 words, the previous tail is unstable.
+    # Cut the previous block at that repeated phrase and remove that repeated
+    # phrase from the current block. This keeps the interior of both blocks
+    # intact and lets the next block contribute only the new continuation.
     curr_words = words(current)
     if len(curr_words) >= 2:
         curr_norm = [norm_word(w) for w in curr_words]
         prefix_len = min(3, len(curr_norm))
+        search_start = max(0, len(prev_norm) - 6)
+        found = False
+
         for n in range(prefix_len, 1, -1):
             target = curr_norm[:n]
-            search_start = max(0, len(prev_norm) - 6)
             for i in range(search_start, len(prev_norm) - n + 1):
                 if prev_norm[i:i + n] == target and i + n < len(prev_norm):
-                    kept = prev_words[:i]
-                    previous = " ".join(kept).strip()
+                    previous = " ".join(prev_words[:i]).strip()
+                    current = " ".join(curr_words[n:]).strip()
+                    found = True
                     break
-            else:
-                continue
-            break
+            if found:
+                break
 
     return previous, current
 
