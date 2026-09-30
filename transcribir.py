@@ -58,8 +58,8 @@ def split_sentences(text: str) -> list[str]:
     return out
 
 
-def write_confirmed(text: str, transcript_path: Path) -> None:
-    for sentence in split_sentences(text):
+def write_sentences(sentences: list[str], transcript_path: Path) -> None:
+    for sentence in sentences:
         if not sentence or is_bad_hallucination(sentence):
             continue
         with transcript_path.open("a", encoding="utf-8", newline="") as out:
@@ -81,6 +81,16 @@ def selftest() -> None:
     ], sentences
     redraw = "primera hipótesis\rsegunda hipótesis\rhipótesis final"
     assert clean_text(redraw.split("\r")[-1]) == "hipótesis final"
+
+    # Only complete sentences are emitted. An unfinished sentence is held
+    # until Whisper adds terminal punctuation.
+    assert split_sentences("La Universidad Nacional Autónoma de México") == [
+        "La Universidad Nacional Autónoma de México"
+    ]
+    assert split_sentences(
+        "La Universidad Nacional Autónoma de México ha"
+    ) == ["La Universidad Nacional Autónoma de México ha"]
+
     assert "Rincón" in sentences[0]
     assert "Tomé" in sentences[1]
     assert "González" in sentences[1]
@@ -112,8 +122,7 @@ def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path) ->
     )
     buffer = b""
     started = False
-    previous_hypothesis = ""
-    previous_emitted = ""
+    emitted_sentences: set[str] = set()
 
     try:
         assert proc.stdout is not None
@@ -138,6 +147,10 @@ def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path) ->
                             started = True
                         continue
 
+                    # The sliding stream redraws hypotheses. Keep the final
+                    # visible hypothesis from this redraw, then emit only
+                    # complete sentences. This avoids printing unstable
+                    # prefixes such as "director" before "director de la Facultad".
                     hypothesis = clean_text(decoded.split("\r")[-1])
                     if not hypothesis:
                         continue
@@ -145,19 +158,28 @@ def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path) ->
                     debug.write(f"HYPOTHESIS: {hypothesis}\n")
                     debug.flush()
 
-                    if hypothesis == previous_hypothesis:
-                        if hypothesis != previous_emitted:
-                            debug.write(f"STABLE: {hypothesis}\n")
-                            debug.flush()
-                            write_confirmed(hypothesis, transcript_path)
-                            previous_emitted = hypothesis
-                    previous_hypothesis = hypothesis
+                    complete = split_sentences(hypothesis)
+                    new_sentences = [
+                        s for s in complete
+                        if s not in emitted_sentences
+                        and not is_bad_hallucination(s)
+                    ]
+
+                    if new_sentences:
+                        write_sentences(new_sentences, transcript_path)
+                        emitted_sentences.update(new_sentences)
 
             if buffer and started:
                 decoded = clean_ansi(buffer.decode("utf-8", errors="replace"))
                 hypothesis = clean_text(decoded.split("\r")[-1])
-                if hypothesis == previous_hypothesis and hypothesis != previous_emitted:
-                    write_confirmed(hypothesis, transcript_path)
+                complete = split_sentences(hypothesis)
+                new_sentences = [
+                    s for s in complete
+                    if s not in emitted_sentences
+                    and not is_bad_hallucination(s)
+                ]
+                if new_sentences:
+                    write_sentences(new_sentences, transcript_path)
 
     except KeyboardInterrupt:
         print("\nInterrumpido.", flush=True)
