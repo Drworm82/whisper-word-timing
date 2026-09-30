@@ -54,6 +54,22 @@ def is_bad_hallucination(text: str) -> bool:
         if most_common >= 6 and most_common / len(norm) >= 0.6:
             return True
 
+    # Reject repeated multi-word loops such as:
+    # "de la doctora de la doctora de la doctora".
+    # Requiring three repetitions keeps ordinary phrases from being discarded.
+    if len(ws) >= 9:
+        norm = [norm_word(w) for w in ws]
+        for n in (2, 3):
+            if len(norm) >= n * 3:
+                for i in range(0, len(norm) - n * 3 + 1):
+                    phrase = norm[i:i + n]
+                    if (
+                        phrase
+                        and norm[i + n:i + 2 * n] == phrase
+                        and norm[i + 2 * n:i + 3 * n] == phrase
+                    ):
+                        return True
+
     return False
 
 
@@ -129,7 +145,23 @@ def reconcile_boundary(previous: str, current: str) -> tuple[str, str]:
         curr_words = curr_words[overlap:]
         current = " ".join(curr_words).strip()
 
-    # Rule 3: if the next block begins with a phrase that appears inside
+    # Rule 3: if the previous block ends with a word that reappears very
+    # early in the next block, remove the repeated prefix from the current
+    # block. This handles the common sliding-window pattern:
+    # "México" -> "de México a través...".
+    if prev_norm:
+        tail = prev_norm[-1]
+        search_limit = min(3, len(curr_norm))
+        repeated_at = next(
+            (i for i in range(search_limit) if curr_norm[i] == tail),
+            None,
+        )
+        if repeated_at is not None and repeated_at > 0:
+            current = " ".join(curr_words[repeated_at + 1:]).strip()
+            curr_words = words(current)
+            curr_norm = [norm_word(w) for w in curr_words]
+
+    # Rule 4: if the next block begins with a phrase that appears inside
     # the previous block's final ~6 words, the previous tail is unstable.
     # Cut the previous block at that repeated phrase and remove that repeated
     # phrase from the current block. This keeps the interior of both blocks
@@ -207,9 +239,26 @@ def selftest() -> None:
     assert is_bad_hallucination(
         "Gracias. Gracias. Gracias. Gracias. Gracias. Gracias. Gracias. Gracias."
     )
+    assert is_bad_hallucination(
+        "honor a la doctora de la doctora de la doctora de la doctora de la doctora"
+    )
     assert not is_bad_hallucination(
         "Gracias, gracias por acompañarnos y gracias por estar aquí."
     )
+
+    p, c = reconcile_boundary(
+        "México",
+        "de México a través del programa universitario",
+    )
+    assert p == "México"
+    assert c == "a través del programa universitario"
+
+    p, c = reconcile_boundary(
+        "Presiden este acto",
+        "Presiden este acto la maestra Lorena Rodríguez León",
+    )
+    assert p == "Presiden este acto"
+    assert c == "la maestra Lorena Rodríguez León"
 
     p, c = reconcile_boundary(
         "la presencia de la Universidad de México",
