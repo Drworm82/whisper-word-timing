@@ -7,6 +7,7 @@ import argparse
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -250,6 +251,8 @@ def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path) ->
     buffer = b""
     started = False
     previous_block = ""
+    previous_hypothesis_time = None
+    hypothesis_number = 0
 
     try:
         assert proc.stdout is not None
@@ -278,7 +281,17 @@ def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path) ->
                     if not hypothesis:
                         continue
 
-                    debug.write(f"HYPOTHESIS: {hypothesis}\n")
+                    now_mono = time.monotonic()
+                    hypothesis_number += 1
+                    if previous_hypothesis_time is None:
+                        interval_ms = None
+                    else:
+                        interval_ms = (now_mono - previous_hypothesis_time) * 1000.0
+                    previous_hypothesis_time = now_mono
+                    if interval_ms is None:
+                        debug.write(f"HYPOTHESIS {hypothesis_number}: interval_ms=NA: {hypothesis}\n")
+                    else:
+                        debug.write(f"HYPOTHESIS {hypothesis_number}: interval_ms={interval_ms:.1f}: {hypothesis}\n")
                     debug.flush()
 
                     # Each newline from whisper-stream closes a block.
