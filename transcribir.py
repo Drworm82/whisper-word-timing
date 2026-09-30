@@ -22,7 +22,6 @@ from pathlib import Path
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 PROMPT_RE = re.compile(r"^\s*\[Start speaking\]\s*$", re.I)
-# Keep the quote characters outside the Python string delimiter.
 SENTENCE_RE = re.compile(r"""(.+?[.!?]+(?:[»”"']+)?)(?=\s+|$)""", re.UNICODE)
 
 BAD_PHRASES = (
@@ -73,14 +72,22 @@ def split_sentences(text: str) -> list[str]:
     return out
 
 
-def write_confirmed(text: str, transcript_path: Path) -> None:
+def write_confirmed(text: str, transcript_path: Path, last_output: list[str]) -> None:
     for sentence in split_sentences(text):
         if not sentence or is_bad_hallucination(sentence):
             continue
+
+        # Sliding-window whisper-stream can confirm the same final segment
+        # more than once. Suppress only immediately repeated identical lines.
+        if last_output and last_output[0] == sentence:
+            continue
+
         with transcript_path.open("a", encoding="utf-8", newline="") as out:
             out.write(sentence + "\n")
             out.flush()
+
         print(sentence, flush=True)
+        last_output[:] = [sentence]
 
 
 def selftest() -> None:
@@ -96,6 +103,12 @@ def selftest() -> None:
         "El doctor Eduardo Robledo Rincón, coordinador del programa universitario de gobierno de la UNAM.",
         "El doctor Armando Tomé González, director de la Facultad de Contaduría y Administración.",
     ], sentences
+
+    # This is the important parser case: whisper-stream redraws hypotheses
+    # on one physical line using carriage returns. We must keep only the last
+    # visible hypothesis, not concatenate all intermediate hypotheses.
+    redraw = "primera hipótesis\rsegunda hipótesis\rhipótesis final"
+    assert clean_text(redraw.split("\r")[-1]) == "hipótesis final"
 
     assert "Rincón" in sentences[0]
     assert "Tomé" in sentences[1]
@@ -120,6 +133,11 @@ def run_stream(
     transcript_path = output_dir / "transcript_live.txt"
     debug_path = output_dir / "live_debug.log"
 
+    # Start each live run with fresh interpreted output. Raw stdout remains
+    # append-only for audit/debugging.
+    transcript_path.write_text("", encoding="utf-8")
+    debug_path.write_text("", encoding="utf-8")
+
     cmd = [
         str(exe),
         "-m", str(model),
@@ -143,6 +161,8 @@ def run_stream(
     )
 
     buffer = b""
+    started = False
+    last_output: list[str] = []
 
     try:
         assert proc.stdout is not None
@@ -161,28 +181,36 @@ def run_stream(
 
                 while b"\n" in buffer:
                     raw_line, buffer = buffer.split(b"\n", 1)
-                    line = raw_line.decode("utf-8", errors="replace")
-                    line = clean_text(line.rstrip("\r"))
+                    decoded = raw_line.decode("utf-8", errors="replace")
+                    decoded = clean_ansi(decoded).rstrip("\r")
 
-                    if not line or PROMPT_RE.match(line):
+                    # Ignore all whisper.cpp startup diagnostics. Transcription
+                    # starts only after its explicit prompt.
+                    if not started:
+                        if PROMPT_RE.match(clean_text(decoded)):
+                            started = True
                         continue
 
-                    if "\r" in line:
-                        line = line.split("\r")[-1].strip()
+                    # whisper-stream redraws the current hypothesis with CR.
+                    # The last CR-separated segment is the visible/confirmed
+                    # text represented by this output line.
+                    visible = decoded.split("\r")[-1]
+                    line = clean_text(visible)
 
                     if not line:
                         continue
 
                     debug.write(f"CONFIRMED: {line}\n")
                     debug.flush()
-                    write_confirmed(line, transcript_path)
+                    write_confirmed(line, transcript_path, last_output)
 
-            if buffer:
-                line = clean_text(buffer.decode("utf-8", errors="replace"))
-                if line and not PROMPT_RE.match(line):
+            if buffer and started:
+                decoded = clean_ansi(buffer.decode("utf-8", errors="replace"))
+                line = clean_text(decoded.split("\r")[-1])
+                if line:
                     debug.write(f"FINAL_BUFFER: {line}\n")
                     debug.flush()
-                    write_confirmed(line, transcript_path)
+                    write_confirmed(line, transcript_path, last_output)
 
     except KeyboardInterrupt:
         print("\nInterrumpido.", flush=True)
