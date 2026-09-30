@@ -144,6 +144,7 @@ def reconcile_boundary(previous: str, current: str) -> tuple[str, str]:
     if overlap:
         curr_words = curr_words[overlap:]
         current = " ".join(curr_words).strip()
+        curr_norm = [norm_word(w) for w in curr_words]
 
     # Rule 3: if the previous block ends with a word that reappears very
     # early in the next block, remove the repeated prefix from the current
