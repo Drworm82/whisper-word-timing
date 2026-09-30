@@ -126,7 +126,7 @@ def reconcile_boundary(previous: str, current: str) -> tuple[str, str]:
         for n in range(prefix_len, 1, -1):
             target = curr_norm[:n]
             for i in range(search_start, len(prev_norm) - n + 1):
-                if prev_norm[i:i + n] == target and i + n < len(prev_norm):
+                if i > 0 and prev_norm[i:i + n] == target and i + n < len(prev_norm):
                     previous = " ".join(prev_words[:i]).strip()
                     current = " ".join(curr_words[n:]).strip()
                     found = True
