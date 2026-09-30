@@ -1,378 +1,142 @@
 #!/usr/bin/env python3
 """
-Wrapper for the official whisper-stream executable.
+Live wrapper for the official whisper-stream executable.
 
-The wrapper does not modify whisper.cpp. It:
-- launches whisper-stream in VAD mode with timestamps;
-- preserves raw stdout;
-- parses transcription blocks and segments;
-- records relative and absolute segment times;
-- filters only runs of >=3 identical segments for the clean view;
-- confirms text conservatively across successive hypotheses and window expiry.
+Phase 1 goal:
+- near-real-time transcription during a class;
+- low latency is more important than perfect offline transcription;
+- UTF-8 output for Spanish accents;
+- confirmed text is split into readable sentences when possible.
 
-Expected repository layout:
-  whisper-word-timing/
-    transcribir.py
+The official whisper.cpp executable is not modified.
 
-The whisper.cpp checkout is configured by the command line arguments.
+Recommended live configuration:
+  --step 1000 --length 8000 --keep 200 -mt 0 -nf
+
+Phase 2 (after class) should use the recorded OBS audio with whisper-cli
+for the final high-quality transcription and timestamps.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import re
 import subprocess
 import sys
-import threading
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Optional
 
 
-START_RE = re.compile(
-    r"^### Transcription (\d+) START \| t0 = (\d+) ms \| t1 = (\d+) ms\s*$"
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+PROMPT_RE = re.compile(r"^\s*\[Start speaking\]\s*$", re.I)
+
+# Sentence-ending punctuation. We intentionally do not split on commas or
+# semicolons because Whisper may use them inside a grammatical sentence.
+SENTENCE_RE = re.compile(r"(.+?[.!?]+(?:[»”"']+)?)(?=\s+|$)", re.UNICODE)
+
+# Common silence/video hallucinations. This is deliberately conservative.
+BAD_PHRASES = (
+    "subtítulos por la comunidad de amara.org",
+    "gracias por ver",
+    "suscríbete",
 )
-END_RE = re.compile(r"^### Transcription (\d+) END\s*$")
-SEG_RE = re.compile(
-    r"^\s*\[([^\]]+) --> ([^\]]+)\]\s*(.*?)\s*$"
-)
 
 
-def normalize_word(s: str) -> str:
-    s = s.lower()
-    s = re.sub(r"[¿¡]", "", s)
-    s = re.sub(r"[^\wáéíóúüñ'-]+", "", s, flags=re.UNICODE)
-    return s
+def configure_utf8_stdout() -> None:
+    """Make Python's console output UTF-8 on Windows when possible."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
 
 
-def parse_time(text: str) -> float:
-    text = text.strip()
-    parts = text.split(":")
-    if len(parts) == 2:
-        mm, ss = parts
-        return int(mm) * 60 + float(ss)
-    if len(parts) == 3:
-        hh, mm, ss = parts
-        return int(hh) * 3600 + int(mm) * 60 + float(ss)
-    return float(text)
+def clean_ansi(text: str) -> str:
+    return ANSI_RE.sub("", text)
 
 
-def fmt_ms(ms: int) -> str:
-    ms = max(0, int(ms))
-    h, rem = divmod(ms, 3_600_000)
-    m, rem = divmod(rem, 60_000)
-    s, ms = divmod(rem, 1000)
-    return f"{h:02d}:{m:02d}:{s:02d}.{ms:03d}"
+def clean_text(text: str) -> str:
+    text = clean_ansi(text)
+    text = text.replace("\x00", "")
+    return " ".join(text.split()).strip()
 
 
-@dataclass
-class Token:
-    text: str
-    norm: str
-    start_ms: int
-    end_ms: int
+def is_bad_hallucination(text: str) -> bool:
+    low = text.casefold()
+    return any(phrase in low for phrase in BAD_PHRASES)
 
 
-@dataclass
-class Segment:
-    start_ms: int
-    end_ms: int
-    text: str
-
-    def tokens(self, abs_t0_ms: int) -> list[Token]:
-        words = re.findall(r"\S+", self.text)
-        if not words:
-            return []
-
-        total_chars = sum(len(w) for w in words)
-        if total_chars <= 0:
-            return []
-
-        out: list[Token] = []
-        duration = max(1, self.end_ms - self.start_ms)
-        cursor = self.start_ms
-
-        for i, word in enumerate(words):
-            if i == len(words) - 1:
-                nxt = self.end_ms
-            else:
-                nxt = self.start_ms + round(
-                    duration
-                    * (sum(len(w) for w in words[: i + 1]) / total_chars)
-                )
-
-            out.append(
-                Token(
-                    text=word,
-                    norm=normalize_word(word),
-                    start_ms=abs_t0_ms + cursor,
-                    end_ms=abs_t0_ms + max(cursor + 1, nxt),
-                )
-            )
-            cursor = nxt
-
-        return out
-
-
-@dataclass
-class Block:
-    number: int
-    t0_ms: int
-    t1_ms: int
-    segments: list[Segment] = field(default_factory=list)
-
-    def clean_segments(self) -> list[Segment]:
-        if not self.segments:
-            return []
-
-        result: list[Segment] = []
-        i = 0
-        while i < len(self.segments):
-            j = i + 1
-            key = normalize_word(self.segments[i].text)
-            while (
-                j < len(self.segments)
-                and normalize_word(self.segments[j].text) == key
-            ):
-                j += 1
-
-            run_len = j - i
-            if run_len < 3 or not key:
-                result.extend(self.segments[i:j])
-
-            i = j
-
-        return result
-
-    def tokens(self) -> list[Token]:
-        out: list[Token] = []
-        for seg in self.clean_segments():
-            out.extend(seg.tokens(self.t0_ms))
-        return [t for t in out if t.norm]
-
-
-class StreamParser:
-    def __init__(self, raw_path: Path, jsonl_path: Path):
-        self.raw_path = raw_path
-        self.jsonl_path = jsonl_path
-        self.block: Optional[Block] = None
-        self.blocks: list[Block] = []
-        self.raw = raw_path.open("ab", buffering=0)
-        self.jsonl = jsonl_path.open("a", encoding="utf-8", buffering=1)
-
-    def close(self) -> None:
-        self.raw.close()
-        self.jsonl.close()
-
-    def feed_line(self, line: str) -> Optional[Block]:
-        self.raw.write((line + "\n").encode("utf-8", errors="replace"))
-
-        m = START_RE.match(line)
-        if m:
-            if self.block is not None:
-                self._finish_block(self.block)
-            self.block = Block(
-                number=int(m.group(1)),
-                t0_ms=int(m.group(2)),
-                t1_ms=int(m.group(3)),
-            )
-            return None
-
-        m = END_RE.match(line)
-        if m and self.block is not None:
-            finished = self.block
-            self._finish_block(finished)
-            self.block = None
-            self.blocks.append(finished)
-            return finished
-
-        m = SEG_RE.match(line)
-        if m and self.block is not None:
-            start = int(round(parse_time(m.group(1)) * 1000))
-            end = int(round(parse_time(m.group(2)) * 1000))
-            text = m.group(3).strip()
-            if text:
-                self.block.segments.append(Segment(start, end, text))
-
-        return None
-
-    def _finish_block(self, block: Block) -> None:
-        clean = block.clean_segments()
-        payload = {
-            "block": block.number,
-            "t0_ms": block.t0_ms,
-            "t1_ms": block.t1_ms,
-            "segments": [
-                {
-                    "start_ms": s.start_ms,
-                    "end_ms": s.end_ms,
-                    "abs_start_ms": block.t0_ms + s.start_ms,
-                    "abs_end_ms": block.t0_ms + s.end_ms,
-                    "text": s.text,
-                }
-                for s in clean
-            ],
-        }
-        self.jsonl.write(json.dumps(payload, ensure_ascii=False) + "\n")
-
-
-class OutputWriter:
-    def __init__(self, transcript_path: Path, debug_path: Path):
-        self.transcript = transcript_path.open("a", encoding="utf-8")
-        self.debug = debug_path.open("a", encoding="utf-8")
-
-    def close(self) -> None:
-        self.transcript.close()
-        self.debug.close()
-
-    def debug_line(self, text: str) -> None:
-        self.debug.write(text + "\n")
-        self.debug.flush()
-
-    def write_tokens(self, tokens: list[Token], reason: str) -> None:
-        if not tokens:
-            return
-
-        text = " ".join(t.text for t in tokens).strip()
-        if not text:
-            return
-
-        start = tokens[0].start_ms
-        end = tokens[-1].end_ms
-        line = f"[{fmt_ms(start)} --> {fmt_ms(end)}] {text}"
-        self.transcript.write(line + "\n")
-        self.transcript.flush()
-        print(f">> {line}", flush=True)
-        self.debug_line(f"CONFIRMED {reason}: {line}")
-
-
-class MergeEngine:
+def split_sentences(text: str) -> list[str]:
     """
-    Conservative block merge.
+    Split only when Whisper has supplied sentence-ending punctuation.
 
-    In VAD mode the same audio is retranscribed repeatedly. When the window
-    slides, the old hypothesis contains a prefix that disappears from the new
-    window. That prefix is confirmed by expiry. The remaining overlap is
-    compared exactly by normalized words.
-
-    No fuzzy matching is used.
+    If Whisper gives a line without terminal punctuation, keep it as one unit
+    rather than inventing a boundary.
     """
+    text = clean_text(text)
+    if not text:
+        return []
 
-    def __init__(self, writer: OutputWriter, min_agreement_words: int = 4):
-        self.writer = writer
-        self.min_agreement_words = min_agreement_words
-        self.previous: Optional[Block] = None
-        self.confirmed_until_ms = 0
+    out: list[str] = []
+    pos = 0
+    for match in SENTENCE_RE.finditer(text):
+        sentence = match.group(1).strip()
+        if sentence:
+            out.append(sentence)
+        pos = match.end()
 
-    @staticmethod
-    def common_prefix(a: list[Token], b: list[Token]) -> int:
-        n = min(len(a), len(b))
-        i = 0
-        while i < n and a[i].norm == b[i].norm:
-            i += 1
-        return i
+    tail = text[pos:].strip()
+    if tail:
+        out.append(tail)
 
-    @staticmethod
-    def overlap_suffix_prefix(
-        old: list[Token], new: list[Token], min_words: int
-    ) -> tuple[list[Token], list[Token]]:
-        if not old or not new:
-            return [], []
+    return out
 
-        max_k = min(len(old), len(new))
-        for k in range(max_k, min_words - 1, -1):
-            if [t.norm for t in old[-k:]] == [t.norm for t in new[:k]]:
-                return old[-k:], new[:k]
 
-        return [], []
+def write_confirmed(
+    text: str,
+    transcript_path: Path,
+    show_prefix: str = "",
+) -> None:
+    """
+    Write confirmed text as UTF-8, preferably one sentence per line.
 
-    def process(self, block: Block) -> None:
-        current = block.tokens()
+    The live stream may confirm a chunk containing several sentences. We split
+    only at punctuation already present in Whisper's output, so formatting
+    cannot change the recognized words.
+    """
+    for sentence in split_sentences(text):
+        if not sentence or is_bad_hallucination(sentence):
+            continue
 
-        if self.previous is None:
-            self.previous = block
-            self.writer.debug_line(
-                f"BLOCK {block.number}: initial hypothesis "
-                f"t0={block.t0_ms} t1={block.t1_ms} words={len(current)}"
-            )
-            return
+        with transcript_path.open("a", encoding="utf-8", newline="") as out:
+            out.write(sentence + "\n")
+            out.flush()
 
-        old = self.previous.tokens()
+        print(f"{show_prefix}{sentence}", flush=True)
 
-        # 1. Anything in the previous hypothesis that has fallen completely
-        #    before the new window start can no longer be revised.
-        expired = [
-            t for t in old
-            if t.end_ms <= block.t0_ms and t.end_ms > self.confirmed_until_ms
-        ]
-        if expired:
-            self.writer.write_tokens(expired, "window-expiry")
-            self.confirmed_until_ms = max(
-                self.confirmed_until_ms, expired[-1].end_ms
-            )
 
-        # 2. Compare the still-overlapping hypotheses.
-        old_overlap = [
-            t for t in old
-            if t.end_ms > block.t0_ms and t.end_ms > self.confirmed_until_ms
-        ]
-        new_overlap = [
-            t for t in current
-            if t.end_ms > block.t0_ms and t.end_ms > self.confirmed_until_ms
-        ]
+def selftest() -> None:
+    configure_utf8_stdout()
 
-        cp = self.common_prefix(old_overlap, new_overlap)
+    sample = (
+        "El doctor Eduardo Robledo Rincón, coordinador del programa universitario "
+        "de gobierno de la UNAM. El doctor Armando Tomé González, director de la "
+        "Facultad de Contaduría y Administración."
+    )
+    sentences = split_sentences(sample)
+    assert sentences == [
+        "El doctor Eduardo Robledo Rincón, coordinador del programa universitario de gobierno de la UNAM.",
+        "El doctor Armando Tomé González, director de la Facultad de Contaduría y Administración.",
+    ], sentences
 
-        # If the overlap has a substantial common prefix, confirm it.
-        if cp >= self.min_agreement_words:
-            stable = [
-                t for t in new_overlap[:cp]
-                if t.start_ms >= self.confirmed_until_ms
-            ]
-            if stable:
-                self.writer.write_tokens(stable, "two-block-agreement")
-                self.confirmed_until_ms = max(
-                    self.confirmed_until_ms, stable[-1].end_ms
-                )
-        else:
-            # Handle a shifted window where the same exact sequence appears
-            # at a slightly different segment boundary.
-            old_tail, new_head = self.overlap_suffix_prefix(
-                old_overlap, new_overlap, self.min_agreement_words
-            )
-            if new_head:
-                stable = [
-                    t for t in new_head
-                    if t.start_ms >= self.confirmed_until_ms
-                ]
-                if stable:
-                    self.writer.write_tokens(stable, "overlap-agreement")
-                    self.confirmed_until_ms = max(
-                        self.confirmed_until_ms, stable[-1].end_ms
-                    )
+    assert "Rincón" in sentences[0]
+    assert "Tomé" in sentences[1]
+    assert "González" in sentences[1]
+    assert "Contaduría" in sentences[1]
 
-        self.writer.debug_line(
-            f"BLOCK {block.number}: t0={block.t0_ms} t1={block.t1_ms} "
-            f"old_words={len(old)} new_words={len(current)} "
-            f"expired={len(expired)} common_prefix={cp} "
-            f"confirmed_until={self.confirmed_until_ms}"
-        )
+    assert is_bad_hallucination("Gracias por ver el video.")
+    assert not is_bad_hallucination("Muchas gracias por su presencia.")
 
-        self.previous = block
-
-    def flush(self) -> None:
-        if self.previous is None:
-            return
-
-        final_tokens = [
-            t for t in self.previous.tokens()
-            if t.end_ms > self.confirmed_until_ms
-        ]
-        if final_tokens:
-            self.writer.write_tokens(final_tokens, "final-flush")
-            self.confirmed_until_ms = final_tokens[-1].end_ms
+    print("SELFTEST OK")
 
 
 def run_stream(
@@ -382,25 +146,29 @@ def run_stream(
     output_dir: Path,
 ) -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
+    configure_utf8_stdout()
 
     raw_path = output_dir / "raw_stdout.log"
-    jsonl_path = output_dir / "segmentos.jsonl"
-    transcript_path = output_dir / "transcript_final.txt"
-    debug_path = output_dir / "merge_debug.log"
+    transcript_path = output_dir / "transcript_live.txt"
+    debug_path = output_dir / "live_debug.log"
 
     cmd = [
         str(exe),
         "-m", str(model),
         "-l", "es",
         "-c", str(capture_device),
-        "--step", "0",
-        "--length", "30000",
-        "-vth", "0.8",
+        "-t", "4",
+        "--step", "1000",
+        "--length", "8000",
+        "--keep", "200",
+        "-mt", "0",
         "-nf",
     ]
 
     print("Comando:", " ".join(cmd), flush=True)
 
+    # We read bytes ourselves so UTF-8 decoding is explicit and independent
+    # of the Windows console code page.
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -408,111 +176,81 @@ def run_stream(
         bufsize=0,
     )
 
-    parser = StreamParser(raw_path, jsonl_path)
-    writer = OutputWriter(transcript_path, debug_path)
-    merge = MergeEngine(writer)
-
     buffer = b""
+    last_partial = ""
 
     try:
         assert proc.stdout is not None
 
-        while True:
-            chunk = proc.stdout.read(4096)
-            if not chunk:
-                break
+        with (
+            raw_path.open("ab", buffering=0) as raw,
+            debug_path.open("a", encoding="utf-8", buffering=1) as debug,
+        ):
+            while True:
+                chunk = proc.stdout.read(4096)
+                if not chunk:
+                    break
 
-            buffer += chunk
+                raw.write(chunk)
+                buffer += chunk
 
-            while b"\n" in buffer:
-                raw_line, buffer = buffer.split(b"\n", 1)
-                line = raw_line.decode("utf-8", errors="replace").rstrip("\r")
-                block = parser.feed_line(line)
-                if block is not None:
-                    merge.process(block)
+                # whisper-stream uses CR to redraw the current hypothesis and
+                # LF when it confirms a line. We keep only the confirmed line
+                # for the transcript file.
+                while b"\n" in buffer:
+                    raw_line, buffer = buffer.split(b"\n", 1)
+                    line = raw_line.decode("utf-8", errors="replace")
+                    line = clean_ansi(line).rstrip("\r")
+                    line = clean_text(line)
 
-        if buffer:
-            line = buffer.decode("utf-8", errors="replace").rstrip("\r")
-            block = parser.feed_line(line)
-            if block is not None:
-                merge.process(block)
+                    if not line or PROMPT_RE.match(line):
+                        continue
+
+                    debug.write(f"CONFIRMED: {line}\n")
+                    debug.flush()
+
+                    # Some terminals/streams may leave a CR-delimited partial
+                    # hypothesis before the newline. Use the final visible
+                    # portion as the confirmed text.
+                    if "\r" in line:
+                        line = line.split("\r")[-1].strip()
+
+                    if line:
+                        write_confirmed(line, transcript_path)
+
+                # Keep the incomplete UTF-8-safe bytes for the next read.
+                # We do not attempt to display partial hypotheses here; the
+                # official whisper-stream already handles its live redraw.
+
+            if buffer:
+                line = clean_text(buffer.decode("utf-8", errors="replace"))
+                if line and not PROMPT_RE.match(line):
+                    debug.write(f"FINAL_BUFFER: {line}\n")
+                    debug.flush()
+                    write_confirmed(line, transcript_path)
 
     except KeyboardInterrupt:
         print("\nInterrumpido.", flush=True)
     finally:
-        merge.flush()
-        parser.close()
-        writer.close()
-
         if proc.poll() is None:
             proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
     return proc.returncode or 0
 
 
-def selftest() -> None:
-    def make_block(n: int, t0: int, texts: list[str]) -> Block:
-        segs = []
-        cursor = 0
-        for text in texts:
-            duration = 1000
-            segs.append(Segment(cursor, cursor + duration, text))
-            cursor += duration
-        return Block(n, t0, t0 + cursor, segs)
-
-    class MemoryWriter:
-        def __init__(self):
-            self.items = []
-        def write_tokens(self, tokens, reason):
-            self.items.append((reason, " ".join(t.text for t in tokens)))
-        def debug_line(self, text):
-            pass
-
-    w = MemoryWriter()
-    e = MergeEngine(w, min_agreement_words=4)
-
-    e.process(make_block(0, 0, ["uno dos tres cuatro cinco seis"]))
-    e.process(make_block(1, 0, ["uno dos tres cuatro siete ocho"]))
-    assert w.items == [("two-block-agreement", "uno dos tres cuatro")], w.items
-
-    e.process(make_block(2, 5000, ["cuatro siete ocho nueve diez once"]))
-    assert any("cinco seis" in x[1] for x in w.items) is False
-
-    # Expiry test with tokenized segments.
-    w2 = MemoryWriter()
-    e2 = MergeEngine(w2, min_agreement_words=4)
-    e2.process(make_block(0, 0, ["uno dos tres cuatro cinco seis"]))
-    e2.process(make_block(1, 5000, ["seis siete ocho nueve diez once"]))
-    assert any(reason == "window-expiry" for reason, _ in w2.items), w2.items
-
-    # Repetition filter: 3 identical segments disappear, 2 remain.
-    b = Block(
-        0, 0, 3000,
-        [
-            Segment(0, 1000, "Gracias."),
-            Segment(1000, 2000, "Gracias."),
-            Segment(2000, 3000, "Gracias."),
-            Segment(3000, 4000, "Hola."),
-            Segment(4000, 5000, "Hola."),
-        ],
-    )
-    clean = b.clean_segments()
-    assert [s.text for s in clean] == ["Hola.", "Hola."], [s.text for s in clean]
-
-    print("SELFTEST OK")
-
-
 def main() -> int:
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(
+        description="Near-real-time Spanish transcription wrapper for official whisper-stream."
+    )
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--whisper-stream", type=Path)
     ap.add_argument("--model", type=Path)
     ap.add_argument("--capture-device", type=int, default=2)
-    ap.add_argument(
-        "--output-dir",
-        type=Path,
-        default=Path("salida"),
-    )
+    ap.add_argument("--output-dir", type=Path, default=Path("salida"))
     args = ap.parse_args()
 
     if args.selftest:
@@ -520,9 +258,7 @@ def main() -> int:
         return 0
 
     if not args.whisper_stream or not args.model:
-        ap.error(
-            "indica --whisper-stream y --model, o usa --selftest"
-        )
+        ap.error("indica --whisper-stream y --model, o usa --selftest")
 
     if not args.whisper_stream.exists():
         raise SystemExit(f"No existe whisper-stream: {args.whisper_stream}")
