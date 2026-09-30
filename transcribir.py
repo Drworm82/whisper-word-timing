@@ -103,8 +103,10 @@ def reconcile_boundary(previous: str, current: str) -> tuple[str, str]:
     # case handled above.
     max_overlap = min(3, len(prev_norm), len(curr_norm))
     overlap = 0
-    for n in range(max_overlap, 1, -1):
+    for n in range(max_overlap, 0, -1):
         if prev_norm[-n:] == curr_norm[:n]:
+            if n == 1 and len(curr_norm[0]) < 5:
+                continue
             overlap = n
             break
     if overlap:
@@ -171,6 +173,20 @@ def selftest() -> None:
     )
     assert p == "del programa del programa"
     assert c == "universitario de gobierno"
+
+    p, c = reconcile_boundary(
+        "Nos honra contar con la presencia",
+        "presencia de personalidades destacadas",
+    )
+    assert p == "Nos honra contar con la presencia"
+    assert c == "de personalidades destacadas"
+
+    p, c = reconcile_boundary(
+        "módulos del diplomado",
+        "diplomado. Damos inicio a este acto",
+    )
+    assert p == "módulos del diplomado"
+    assert c == "Damos inicio a este acto"
 
     p, c = reconcile_boundary(
         "la presencia de la Universidad de México",
