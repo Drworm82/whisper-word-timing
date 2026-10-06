@@ -14,8 +14,9 @@ from typing import Iterable, Sequence
 
 GAP_CANDIDATES_S = (0.8, 1.0, 1.5, 2.0, 3.0)
 
+# Deliberately exclude unaccented "que" from R2 because it is highly ambiguous.
 _INTERROGATIVE_PREFIXES = (
-    "que", "quien", "quienes", "cual", "cuales", "cuando", "donde",
+    "quien", "quienes", "cual", "cuales", "cuando", "donde",
     "como", "cuanto", "cuanta", "cuantos", "cuantas",
 )
 _MULTIWORD_INTERROGATIVES = ("por que", "para que")
@@ -99,6 +100,11 @@ def _normalize(text: str) -> str:
 
 
 def _starts_with_interrogative(text: str) -> bool:
+    """Conservative lexical R2 heuristic.
+
+    Unaccented leading "que" is excluded because it is also an extremely
+    common relative/conjunctive word. Explicit punctuation remains R1.
+    """
     normalized = _normalize(text)
     if not normalized:
         return False
