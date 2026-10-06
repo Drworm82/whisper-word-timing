@@ -6,10 +6,14 @@ from __future__ import annotations
 import csv
 from datetime import datetime
 from pathlib import Path
+import argparse
 
 
 def main() -> int:
-    output = Path("latency_markers.csv")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", type=Path, default=Path("latency_markers.csv"))
+    args = parser.parse_args()
+    output = args.output
     print("Sprint 1 — referencias de latencia")
     print("Para cada referencia: presiona ENTER e inmediatamente pronuncia la frase.")
     print("Espera a que Whisper procese la frase antes de la siguiente.")
