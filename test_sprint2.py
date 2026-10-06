@@ -90,11 +90,13 @@ def test_r1_detects_question_marks():
 
 def test_r2_detects_accented_and_unaccented_interrogatives():
     assert detect_question("Qué hacemos ahora").r2 is True
-    assert detect_question("Que hacemos ahora").r2 is True
+    assert detect_question("Que hacemos ahora").r2 is False
     assert detect_question("Por qué ocurrió").r2 is True
     assert detect_question("Por que ocurrió").r2 is True
     assert detect_question("Cómo funciona").r2 is True
     assert detect_question("Como funciona").r2 is True
+    # "que" without punctuation is too ambiguous for R2.
+    assert detect_question("que han contribuido a este esfuerzo").r2 is False
 
 
 def test_r2_requires_interrogative_at_start():
