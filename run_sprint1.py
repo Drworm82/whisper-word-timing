@@ -34,6 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-root", type=Path, default=Path("sessions"))
     parser.add_argument("--wrapper", type=Path, default=Path("transcribir.py"))
     parser.add_argument("--resource-monitor", type=Path, default=Path("monitor_s1_resources.py"))
+    parser.add_argument("--vad", action="store_true", help="Use VAD mode: 30s window, 0.6 threshold, incremental deduplication.")
     parser.add_argument(
         "--latency-markers",
         type=int,
@@ -99,9 +100,11 @@ def main() -> int:
         "parameters": {
             "language": "es",
             "threads": 4,
-            "step_ms": 1000,
-            "length_ms": 8000,
-            "keep_ms": 1000,
+            "mode": "vad" if args.vad else "normal",
+            "step_ms": 0 if args.vad else 1000,
+            "length_ms": 30000 if args.vad else 8000,
+            "keep_ms": 0 if args.vad else 1000,
+            "vad_threshold": 0.6 if args.vad else None,
             "no_fallback": True,
         },
     }
@@ -120,6 +123,8 @@ def main() -> int:
         str(session_dir),
         "--no-transcript",
     ]
+    if args.vad:
+        cmd.append("--vad")
 
     print("Sprint 1 session:", session_dir)
     print("Wrapper:", args.wrapper)
