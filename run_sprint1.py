@@ -159,6 +159,12 @@ def main() -> int:
         print(stderr.rstrip())
 
     return_code = process.wait()
+    metadata["ended_at"] = datetime.now().astimezone().isoformat(timespec="milliseconds")
+    metadata["return_code"] = return_code
+    (session_dir / "session_meta.json").write_text(
+        json.dumps(metadata, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
     print(f"Proceso terminado con código: {return_code}")
     print(f"Transcript: {transcript_path}")
     print(f"Raw stdout: {session_dir / 'raw_stdout.log'}")
