@@ -162,8 +162,8 @@ def test_utterance_boundary_metrics_detect_merge():
     metrics = evaluate_utterance_boundaries(
         predicted, gold, boundary_tolerance_ms=0
     )
-    assert metrics.incorrect_merges == 0
-    assert metrics.correctly_delimited == 2
+    assert metrics.incorrect_merges == 1
+    assert metrics.correctly_delimited == 0
 
 
 def test_utterance_latency_proxy_is_trigger_after_end():
