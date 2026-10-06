@@ -197,12 +197,13 @@ def reconcile_boundary(previous: str, current: str) -> tuple[str, str]:
     return previous, current
 
 
-def write_block(text: str, transcript_path: Path) -> None:
+def write_block(text: str, transcript_path: Path | None) -> None:
     text = clean_text(text)
     if not text or is_bad_hallucination(text):
         return
-    with transcript_path.open("a", encoding="utf-8", newline="") as out:
-        out.write(text + "\n")
+    if transcript_path is not None:
+        with transcript_path.open("a", encoding="utf-8", newline="") as out:
+            out.write(text + "\n")
     print(text, flush=True)
 
 
@@ -278,7 +279,7 @@ def selftest() -> None:
     print("SELFTEST OK")
 
 
-def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path) -> int:
+def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path, write_transcript: bool = True) -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
     configure_utf8_stdout()
 
@@ -362,7 +363,7 @@ def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path) ->
                             )
 
                     if hypothesis:
-                        write_block(hypothesis, transcript_path)
+                        write_block(hypothesis, transcript_path if write_transcript else None)
                         previous_block = hypothesis
 
             if buffer and started:
@@ -394,6 +395,7 @@ def main() -> int:
     ap.add_argument("--model", type=Path)
     ap.add_argument("--capture-device", type=int, default=2)
     ap.add_argument("--output-dir", type=Path, default=Path("salida"))
+    ap.add_argument("--no-transcript", action="store_true", help="Do not write transcript_live.txt; keep transcript ownership with the caller.")
     args = ap.parse_args()
 
     if args.selftest:
@@ -406,7 +408,7 @@ def main() -> int:
     if not args.model.exists():
         raise SystemExit(f"No existe el modelo: {args.model}")
 
-    return run_stream(args.whisper_stream, args.model, args.capture_device, args.output_dir)
+    return run_stream(args.whisper_stream, args.model, args.capture_device, args.output_dir, write_transcript=not args.no_transcript)
 
 
 if __name__ == "__main__":

@@ -56,6 +56,7 @@ def main() -> int:
         str(args.capture_device),
         "--output-dir",
         str(session_dir),
+        "--no-transcript",
     ]
 
     print("Sprint 1 session:", session_dir)
@@ -94,6 +95,8 @@ def main() -> int:
                 arrival = datetime.now().astimezone().isoformat(
                     timespec="milliseconds"
                 )
+                # run_sprint1 is the sole owner of transcript_live.txt; the child
+                # wrapper is explicitly prevented from writing this file.
                 transcript.write(f"[{arrival}] {line}\n")
                 transcript.flush()
     except KeyboardInterrupt:

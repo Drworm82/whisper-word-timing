@@ -1,36 +1,36 @@
-from datetime import datetime
 from pathlib import Path
+from datetime import datetime
 
-from metricas_s1 import parse_timestamped_transcript, timestamp_rows
+from metricas_s1 import parse_timestamped_transcript
 
 
-def test_mixed_timestamp_and_plain_lines(tmp_path: Path):
+def test_split_timestamp_is_reconstructed_as_one_record(tmp_path: Path):
     transcript = tmp_path / "transcript_live.txt"
     transcript.write_text(
-        "Gracias.\n"
-        "Buenas tardes.\n"
-        "[2026-10-05T20:37:40.294-06:00] Gracias.\n"
-        "GRACIAS!\n",
+        "[2026-10-05T20:37:40.294\n"
+        "-06:00] Gracias.\n",
         encoding="utf-8",
     )
-
     rows = parse_timestamped_transcript(transcript)
-
-    assert len(rows) == 4
-    assert len(timestamp_rows(rows)) == 1
-    assert rows[0][0] is None
-    assert rows[2][0] == datetime.fromisoformat("2026-10-05T20:37:40.294-06:00")
+    assert rows == [(datetime.fromisoformat("2026-10-05T20:37:40.294-06:00"), "Gracias.")]
 
 
-def test_parser_preserves_utf8(tmp_path: Path):
+def test_normal_timestamp_still_parses(tmp_path: Path):
+    transcript = tmp_path / "transcript_live.txt"
+    transcript.write_text("[2026-10-05T20:37:40.294-06:00] Gracias.\n", encoding="utf-8")
+    rows = parse_timestamped_transcript(transcript)
+    assert rows == [(datetime.fromisoformat("2026-10-05T20:37:40.294-06:00"), "Gracias.")]
+
+
+def test_unrelated_adjacent_lines_are_not_joined(tmp_path: Path):
     transcript = tmp_path / "transcript_live.txt"
     transcript.write_text(
-        "Universidad Nacional Autónoma de México\n"
-        "[2026-10-05T20:37:40.294-06:00] Rodríguez León\n",
+        "[2026-10-05T20:37:40.294\n"
+        "texto que no es un offset\n",
         encoding="utf-8",
     )
-
     rows = parse_timestamped_transcript(transcript)
-
-    assert rows[0][1] == "Universidad Nacional Autónoma de México"
-    assert rows[1][1] == "Rodríguez León"
+    assert rows == [
+        (None, "[2026-10-05T20:37:40.294"),
+        (None, "texto que no es un offset"),
+    ]

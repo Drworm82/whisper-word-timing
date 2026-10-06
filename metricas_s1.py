@@ -5,6 +5,13 @@ from __future__ import annotations
 
 import argparse
 import re
+
+SPLIT_TIMESTAMP_PREFIX_RE = re.compile(
+    r"^\[(?P<prefix>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3})$"
+)
+SPLIT_TIMESTAMP_SUFFIX_RE = re.compile(
+    r"^(?P<offset>[+-]\d{2}:\d{2})\]\s*(?P<text>.*)$"
+)
 from datetime import datetime, timedelta
 from pathlib import Path
 from statistics import mean, median
@@ -15,11 +22,31 @@ TIMESTAMP_RE = re.compile(
 GRACIAS_RE = re.compile(r"\bgracias\b", re.IGNORECASE)
 
 
+def _normalize_split_timestamp_lines(lines: list[str]) -> list[str]:
+    """Join only the known two-line ISO-8601 timestamp form."""
+    normalized: list[str] = []
+    index = 0
+    while index < len(lines):
+        current = lines[index].strip()
+        if index + 1 < len(lines) and SPLIT_TIMESTAMP_PREFIX_RE.fullmatch(current):
+            following = lines[index + 1].strip()
+            suffix = SPLIT_TIMESTAMP_SUFFIX_RE.fullmatch(following)
+            if suffix:
+                normalized.append(f"[{current[1:]}{suffix.group("offset")}] {suffix.group("text")}".rstrip())
+                index += 2
+                continue
+        normalized.append(current)
+        index += 1
+    return normalized
+
+
 def parse_timestamped_transcript(path: Path) -> list[tuple[datetime | None, str]]:
     """Parse non-empty transcript lines, accepting optional ISO-8601 timestamps."""
     rows: list[tuple[datetime | None, str]] = []
 
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
+    lines = _normalize_split_timestamp_lines(path.read_text(encoding="utf-8").splitlines())
+
+    for raw_line in lines:
         line = raw_line.strip()
         if not line:
             continue
