@@ -16,10 +16,14 @@ GAP_CANDIDATES_S = (0.8, 1.0, 1.5, 2.0, 3.0)
 
 # Deliberately exclude unaccented "que" from R2 because it is highly ambiguous.
 _INTERROGATIVE_PREFIXES = (
-    "quien", "quienes", "cual", "cuales", "cuando", "donde",
-    "como", "cuanto", "cuanta", "cuantos", "cuantas",
+    "qué", "quien", "quién", "quienes", "quiénes",
+    "cual", "cuál", "cuales", "cuáles",
+    "cuando", "cuándo", "donde", "dónde",
+    "como", "cómo",
+    "cuanto", "cuánto", "cuanta", "cuánta",
+    "cuantos", "cuántos", "cuantas", "cuántas",
 )
-_MULTIWORD_INTERROGATIVES = ("por que", "para que")
+_MULTIWORD_INTERROGATIVES = ("por qué", "por que", "para qué", "para que")
 
 
 @dataclass(frozen=True)
@@ -105,7 +109,9 @@ def _starts_with_interrogative(text: str) -> bool:
     Unaccented leading "que" is excluded because it is also an extremely
     common relative/conjunctive word. Explicit punctuation remains R1.
     """
-    normalized = _normalize(text)
+    normalized = _clean(text).casefold()
+    normalized = re.sub(r"[^\w\sáéíóúüñ]", " ", normalized, flags=re.UNICODE)
+    normalized = " ".join(normalized.split())
     if not normalized:
         return False
     for phrase in _MULTIWORD_INTERROGATIVES:
