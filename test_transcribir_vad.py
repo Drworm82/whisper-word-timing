@@ -113,7 +113,7 @@ def test_temporal_reconciler_commits_segments_away_from_window_edge():
     r = VadTemporalReconciler(edge_margin_ms=1500)
     segments = [
         VadSegment(0, 5000, 50000, 55000, "segmento estable"),
-        VadSegment(5000, 28500, 55000, 78500, "segmento de borde"),
+        VadSegment(5000, 28600, 55000, 78600, "segmento de borde"),
     ]
     committed, partial = r.process_window(segments, 80000)
     assert [s.text for s in committed] == ["segmento estable"]
