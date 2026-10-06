@@ -273,7 +273,7 @@ def test_temporal_reconciler_resolves_pending_segment_crossing_committed_horizon
             VadSegment(
                 0, 22140,
                 250407, 272547,
-                "cinco seis seven ocho nueve",
+                "cinco seis siete ocho nueve",
             ),
         ],
         280407,
