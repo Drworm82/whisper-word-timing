@@ -1,4 +1,4 @@
-from transcribir import VadDeduplicator, longest_prefix_overlap
+from transcribir import VadDeduplicator, longest_prefix_overlap, parse_vad_segment
 
 
 def test_vad_removes_repeated_prefix_from_sliding_window():
@@ -90,3 +90,20 @@ def test_vad_dedup_does_not_delete_when_no_committed_suffix_match():
     assert d.emit_new(
         "La Facultad de Economía y además tenemos un anuncio nuevo."
     ) == "La Facultad de Economía y además tenemos un anuncio nuevo."
+
+
+def test_parse_vad_segment_converts_relative_timestamp_to_absolute():
+    segment = parse_vad_segment(
+        "[00:00:03.841 --> 00:00:08.250] así como la Facultad de Economía.",
+        17627.0,
+    )
+    assert segment is not None
+    assert segment.relative_t0_ms == 3841.0
+    assert segment.relative_t1_ms == 8250.0
+    assert segment.absolute_t0_ms == 21468.0
+    assert segment.absolute_t1_ms == 25877.0
+    assert segment.text == "así como la Facultad de Economía."
+
+
+def test_parse_vad_segment_rejects_non_segment_line():
+    assert parse_vad_segment("### Transcription 4 END", 17627.0) is None
