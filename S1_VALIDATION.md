@@ -23,7 +23,7 @@ La implementación funcional está probada. Faltan evidencias instrumentales de 
 | Runner Sprint 1 | OK |
 | Persistencia de transcript | OK |
 | Integridad de timestamps | OK |
-| Parser de métricas | 4/4 tests |
+| Parser y agregación de métricas | 5 tests esperados |
 | Corrección de NUL real | OK |
 | Reconciliación de fronteras | OK |
 | Evidencia de crash/reinicio en logs revisados | No encontrada |
