@@ -237,11 +237,12 @@ def longest_prefix_overlap(previous: str, current: str, minimum_words: int = 3) 
 
 
 class VadDeduplicator:
-    """Remove repeated text across overlapping VAD windows."""
+    """Reconcile successive VAD hypotheses against a committed transcript suffix."""
 
-    def __init__(self, history_size: int = 8) -> None:
-        self.previous_windows: list[str] = []
-        self.history_size = history_size
+    def __init__(self, history_words: int = 180) -> None:
+        self.committed_words: list[str] = []
+        self.committed_text: list[str] = []
+        self.history_words = history_words
 
     @staticmethod
     def _is_pathological_repetition(text: str) -> bool:
@@ -253,28 +254,32 @@ class VadDeduplicator:
         if not current_window:
             return ""
 
-        # Whisper can occasionally produce a pathological VAD window such as
-        # "y y y y y". It is not useful transcript content.
         if self._is_pathological_repetition(current_window):
-            self.previous_windows.append(current_window)
-            self.previous_windows = self.previous_windows[-self.history_size:]
             return ""
 
-        best_overlap = 0
-        for previous in reversed(self.previous_windows):
-            best_overlap = max(
-                best_overlap,
-                longest_prefix_overlap(previous, current_window),
-            )
+        current_words = normalized_words(current_window)
+        if not current_words:
+            return ""
+
+        previous = self.committed_words[-self.history_words:]
+        overlap = 0
+        max_n = min(len(previous), len(current_words))
+        for n in range(max_n, 2, -1):
+            if previous[-n:] == current_words[:n]:
+                overlap = n
+                break
 
         new_text = (
-            drop_leading_words(current_window, best_overlap)
-            if best_overlap
+            drop_leading_words(current_window, overlap)
+            if overlap
             else current_window
         )
-
-        self.previous_windows.append(current_window)
-        self.previous_windows = self.previous_windows[-self.history_size:]
+        new_text = clean_text(new_text)
+        if new_text:
+            self.committed_words.extend(normalized_words(new_text))
+            self.committed_text.append(new_text)
+            if len(self.committed_words) > self.history_words * 2:
+                self.committed_words = self.committed_words[-self.history_words * 2:]
         return new_text
 
 
