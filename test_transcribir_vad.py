@@ -142,3 +142,93 @@ def test_temporal_reconciler_uses_absolute_time_across_nonconsecutive_windows():
     assert [s.text for s in committed] == ["primero"]
     committed, _ = r.process_window(second, 83451)
     assert [s.text for s in committed] == ["segundo"]
+
+
+def test_temporal_reconciler_preserves_partial_prefix_across_overlapping_window():
+    r = VadTemporalReconciler(edge_margin_ms=1500)
+    first = [
+        VadSegment(0, 29000, 421901, 450901, "prefijo provisional completo"),
+    ]
+    committed, partial = r.process_window(first, 450901)
+    assert committed == []
+    assert [s.text for s in partial] == ["prefijo provisional completo"]
+
+    # The next Whisper window begins inside the old provisional segment.
+    # It must not erase the uncovered 421901-442734 prefix.
+    second = [
+        VadSegment(0, 8840, 442734, 451574, "cola revisada"),
+    ]
+    committed, partial = r.process_window(second, 451574)
+    assert committed == []
+    assert [s.text for s in partial] == ["prefijo provisional completo"]
+
+    # Once the old segment is safely outside the edge margin, it can commit.
+    third = [
+        VadSegment(0, 30000, 451000, 481000, "continuación"),
+    ]
+    committed, partial = r.process_window(third, 481000)
+    assert [s.text for s in committed] == [
+        "prefijo provisional completo",
+    ]
+    assert [s.text for s in partial] == ["continuación"]
+
+
+def test_temporal_reconciler_replaces_pending_when_new_hypothesis_covers_full_interval():
+    r = VadTemporalReconciler(edge_margin_ms=1500)
+    first = [
+        VadSegment(0, 20000, 50000, 70000, "hipótesis vieja"),
+    ]
+    committed, partial = r.process_window(first, 70000)
+    assert committed == []
+    assert [s.text for s in partial] == ["hipótesis vieja"]
+
+    revised = [
+        VadSegment(0, 22000, 49000, 71000, "hipótesis revisada"),
+    ]
+    committed, partial = r.process_window(revised, 70000)
+    assert committed == []
+    assert [s.text for s in partial] == ["hipótesis revisada"]
+
+    final = [
+        VadSegment(0, 22000, 49000, 71000, "hipótesis revisada"),
+    ]
+    committed, partial = r.process_window(final, 73000)
+    assert [s.text for s in committed] == ["hipótesis revisada"]
+    assert partial == []
+
+
+def test_temporal_reconciler_keeps_pending_when_new_window_has_only_tail_overlap():
+    r = VadTemporalReconciler(edge_margin_ms=1500)
+    first = [
+        VadSegment(0, 20000, 50000, 70000, "segmento original"),
+    ]
+    r.process_window(first, 70000)
+
+    tail_only = [
+        VadSegment(0, 10000, 65000, 75000, "solo cola"),
+    ]
+    committed, partial = r.process_window(tail_only, 75000)
+
+    assert committed == []
+    assert [s.text for s in partial] == ["segmento original"]
+    assert [s.text for s in r.committed] == []
+
+
+def test_temporal_reconciler_preserves_pending_across_nonconsecutive_windows():
+    r = VadTemporalReconciler(edge_margin_ms=1500)
+    first = [
+        VadSegment(0, 10000, 100000, 110000, "segmento pendiente"),
+    ]
+    committed, partial = r.process_window(first, 110000)
+    assert committed == []
+    assert [s.text for s in partial] == ["segmento pendiente"]
+
+    later = [
+        VadSegment(0, 10000, 150000, 160000, "segmento posterior"),
+    ]
+    committed, partial = r.process_window(later, 160000)
+    assert [s.text for s in committed] == [
+        "segmento pendiente",
+        "segmento posterior",
+    ]
+    assert partial == []
