@@ -468,6 +468,20 @@ class VadTemporalReconciler:
 
         for segment in self.pending:
             if id(segment) in protected:
+                # A tail-overlap normally protects the old provisional segment.
+                # If that old segment crosses the stable horizon, its repeated
+                # prefix can be reconciled safely against committed text and
+                # the newly uncovered suffix can be committed once it is
+                # outside the edge margin.
+                if segment.absolute_t0_ms < self.committed_horizon_ms:
+                    crossing = self._commit_crossing_segment(segment)
+                    if crossing is not None and segment.absolute_t1_ms <= cutoff_ms:
+                        self.committed.append(crossing)
+                        newly_committed.append(crossing)
+                        self.committed_horizon_ms = max(
+                            self.committed_horizon_ms, crossing.t1_ms
+                        )
+                        continue
                 remaining.append(segment)
                 continue
 
