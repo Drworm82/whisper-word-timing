@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -198,9 +199,38 @@ def reconcile_boundary(previous: str, current: str) -> tuple[str, str]:
 
 
 
-VAD_SEGMENT_RE = re.compile(r"^\s*\[\d{2}:\d{2}:\d{2}\.\d{3}\s+-->\s+\d{2}:\d{2}:\d{2}\.\d{3}\]\s*(.*)$")
+VAD_SEGMENT_RE = re.compile(r"^\s*\[(\d{2}):(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(\d{2}):(\d{2}):(\d{2})\.(\d{3})\]\s*(.*)$")
 VAD_START_RE = re.compile(r"^\s*###\s+Transcription\s+(\d+)\s+START\s*\|\s*t0\s*=\s*([0-9.]+)\s*ms\s*\|\s*t1\s*=\s*([0-9.]+)\s*ms\s*$", re.I)
 VAD_END_RE = re.compile(r"^\s*###\s+Transcription\s+\d+\s+END\b", re.I)
+
+
+@dataclass(frozen=True)
+class VadSegment:
+    relative_t0_ms: float
+    relative_t1_ms: float
+    absolute_t0_ms: float
+    absolute_t1_ms: float
+    text: str
+
+
+def _clock_to_ms(hours: str, minutes: str, seconds: str, millis: str) -> float:
+    return (((int(hours) * 60 + int(minutes)) * 60 + int(seconds)) * 1000 + int(millis))
+
+
+def parse_vad_segment(line: str, transcription_t0_ms: float) -> VadSegment | None:
+    """Parse whisper's segment timestamps and convert them to process time."""
+    match = VAD_SEGMENT_RE.match(line)
+    if not match:
+        return None
+    relative_t0_ms = _clock_to_ms(*match.group(1, 2, 3, 4))
+    relative_t1_ms = _clock_to_ms(*match.group(5, 6, 7, 8))
+    return VadSegment(
+        relative_t0_ms=relative_t0_ms,
+        relative_t1_ms=relative_t1_ms,
+        absolute_t0_ms=transcription_t0_ms + relative_t0_ms,
+        absolute_t1_ms=transcription_t0_ms + relative_t1_ms,
+        text=clean_text(match.group(9)),
+    )
 
 
 def normalized_words(text: str) -> list[str]:
@@ -321,6 +351,7 @@ def run_vad_stream(
     in_transcription = False
     transcription_number = 0
     transcription_lines: list[str] = []
+    transcription_segments: list[VadSegment] = []
     transcription_t0_ms: float | None = None
     transcription_t1_ms: float | None = None
 
@@ -339,6 +370,7 @@ def run_vad_stream(
                 if start_match:
                     in_transcription = True
                     transcription_lines = []
+                    transcription_segments = []
                     transcription_number = int(start_match.group(1))
                     transcription_t0_ms = float(start_match.group(2))
                     transcription_t1_ms = float(start_match.group(3))
@@ -353,6 +385,14 @@ def run_vad_stream(
                         f"t0_ms={transcription_t0_ms} t1_ms={transcription_t1_ms} "
                         f"window_chars={len(window)} new_chars={len(new_text)}: {new_text}\n"
                     )
+                    for segment_index, segment in enumerate(transcription_segments):
+                        debug.write(
+                            f"VAD_SEGMENT {transcription_number}.{segment_index}: "
+                            f"rel_t0_ms={segment.relative_t0_ms:.1f} "
+                            f"rel_t1_ms={segment.relative_t1_ms:.1f} "
+                            f"abs_t0_ms={segment.absolute_t0_ms:.1f} "
+                            f"abs_t1_ms={segment.absolute_t1_ms:.1f}: {segment.text}\n"
+                        )
                     debug.flush()
                     if new_text:
                         write_block(
@@ -361,12 +401,11 @@ def run_vad_stream(
                         )
                     continue
 
-                if in_transcription:
-                    segment = VAD_SEGMENT_RE.match(decoded)
-                    if segment:
-                        text = clean_text(segment.group(1))
-                        if text:
-                            transcription_lines.append(text)
+                if in_transcription and transcription_t0_ms is not None:
+                    segment = parse_vad_segment(decoded, transcription_t0_ms)
+                    if segment is not None and segment.text:
+                        transcription_segments.append(segment)
+                        transcription_lines.append(segment.text)
 
     except KeyboardInterrupt:
         print("\nInterrumpido.", flush=True)
