@@ -27,7 +27,7 @@ def _normalize_split_timestamp_lines(lines: list[str]) -> list[str]:
     normalized: list[str] = []
     index = 0
     while index < len(lines):
-        current = lines[index].replace("\\x00", "").strip()
+        current = lines[index].replace("\x00", "").strip()
         if index + 1 < len(lines) and SPLIT_TIMESTAMP_PREFIX_RE.fullmatch(current):
             following = lines[index + 1].replace("\\x00", "").strip()
             suffix = SPLIT_TIMESTAMP_SUFFIX_RE.fullmatch(following)
