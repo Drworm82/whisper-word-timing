@@ -39,7 +39,7 @@ def test_unrelated_adjacent_lines_are_not_joined(tmp_path: Path):
 def test_timestamp_with_nuls_still_parses(tmp_path: Path):
     transcript = tmp_path / "transcript_live.txt"
     transcript.write_text(
-        "\\x00" * 28 + "[2026-10-05T20:37:40.294-06:00] Gracias.\\n",
+        "\x00" * 28 + "[2026-10-05T20:37:40.294-06:00] Gracias.\n",
         encoding="utf-8",
     )
     rows = parse_timestamped_transcript(transcript)
