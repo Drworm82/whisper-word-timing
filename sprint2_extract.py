@@ -9,10 +9,16 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 from pathlib import Path
 
 from sprint2 import GAP_CANDIDATES_S, TranscriptSegment, detect_question, group_utterances
-from transcribir import parse_vad_segment
+from transcribir import (
+    CommittedSegment,
+    VadSegment,
+    VadTemporalReconciler,
+    parse_vad_segment,
+)
 
 
 AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".mp4", ".mkv", ".webm", ".flac", ".aac", ".ogg"}
@@ -54,6 +60,77 @@ def parse_raw_stdout(path: Path, session_id: str) -> list[TranscriptSegment]:
         )
 
     return segments
+
+
+VAD_DEBUG_TRANSCRIPTION_RE = re.compile(
+    r"^VAD_TRANSCRIPTION\s+\d+:\s+t0_ms=([0-9.]+)\s+t1_ms=([0-9.]+)\b"
+)
+VAD_DEBUG_SEGMENT_RE = re.compile(
+    r"^VAD_SEGMENT\s+\d+\.\d+:\s+"
+    r"rel_t0_ms=([0-9.]+)\s+rel_t1_ms=([0-9.]+)\s+"
+    r"abs_t0_ms=([0-9.]+)\s+abs_t1_ms=([0-9.]+):\s*(.*)$"
+)
+
+
+def parse_live_debug_committed(
+    path: Path,
+    edge_margin_ms: float = 1500.0,
+) -> list[TranscriptSegment]:
+    """Reconstruct the Sprint 1 committed timeline from live_debug.log."""
+    reconciler = VadTemporalReconciler(edge_margin_ms=edge_margin_ms)
+    current_t1_ms: float | None = None
+    current_segments: list[VadSegment] = []
+    committed: list[CommittedSegment] = []
+
+    def flush_window() -> None:
+        nonlocal current_t1_ms, current_segments, committed
+        if current_t1_ms is None:
+            return
+        newly_committed, _ = reconciler.process_window(
+            current_segments,
+            current_t1_ms,
+        )
+        committed.extend(newly_committed)
+        current_t1_ms = None
+        current_segments = []
+
+    for raw_line in path.read_text(
+        encoding="utf-8",
+        errors="replace",
+    ).splitlines():
+        line = raw_line.strip()
+
+        transcription = VAD_DEBUG_TRANSCRIPTION_RE.match(line)
+        if transcription:
+            flush_window()
+            current_t1_ms = float(transcription.group(2))
+            continue
+
+        segment = VAD_DEBUG_SEGMENT_RE.match(line)
+        if segment and current_t1_ms is not None:
+            current_segments.append(
+                VadSegment(
+                    relative_t0_ms=float(segment.group(1)),
+                    relative_t1_ms=float(segment.group(2)),
+                    absolute_t0_ms=float(segment.group(3)),
+                    absolute_t1_ms=float(segment.group(4)),
+                    text=segment.group(5).strip(),
+                )
+            )
+
+    flush_window()
+
+    committed.sort(key=lambda item: (item.t0_ms, item.t1_ms))
+    return [
+        TranscriptSegment(
+            session_id=path.parent.name,
+            t0_ms=segment.t0_ms,
+            t1_ms=segment.t1_ms,
+            text=segment.text,
+        )
+        for segment in committed
+        if segment.text.strip()
+    ]
 
 
 def session_inventory(session_dir: Path) -> dict:
@@ -140,14 +217,19 @@ def main() -> int:
         inventory.append(info)
 
         raw = session_dir / "raw_stdout.log"
-        if not raw.exists():
+        debug = session_dir / "live_debug.log"
+
+        info["raw_stdout"] = raw.exists()
+        info["live_debug"] = debug.exists()
+
+        if not debug.exists():
             info["segments"] = 0
-            info["status"] = "NO_RAW_STDOUT"
+            info["status"] = "NO_LIVE_DEBUG"
             continue
 
-        segments = parse_raw_stdout(raw, name)
+        segments = parse_live_debug_committed(debug)
         info["segments"] = len(segments)
-        info["status"] = "OK" if segments else "NO_VAD_SEGMENTS"
+        info["status"] = "OK_COMMITTED_REPLAY" if segments else "NO_COMMITTED_SEGMENTS"
 
         if segments:
             total_rows += write_candidates(
