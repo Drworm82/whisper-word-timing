@@ -357,11 +357,14 @@ class VadTemporalReconciler:
         new: VadSegment,
         old: VadSegment,
     ) -> bool:
-        # Replace an old provisional segment only when the new hypothesis
-        # covers its beginning (or contains it). If the new window starts in
-        # the middle of the old segment, it only observes the tail; replacing
-        # the whole old segment would lose its uncovered prefix.
-        return new.absolute_t0_ms <= old.absolute_t0_ms and new.absolute_t1_ms > old.absolute_t0_ms
+        # Replace only when the new hypothesis fully covers the old
+        # provisional interval. A hypothesis that starts earlier but ends in
+        # the middle would still leave an uncovered suffix, so replacing it
+        # would lose audio just as surely as replacing from a later start.
+        return (
+            new.absolute_t0_ms <= old.absolute_t0_ms
+            and new.absolute_t1_ms >= old.absolute_t1_ms
+        )
 
     def _merge_pending(
         self,
