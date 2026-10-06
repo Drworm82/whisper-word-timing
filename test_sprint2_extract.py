@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from sprint2_extract import parse_raw_stdout
+from sprint2_extract import parse_live_debug_committed, parse_raw_stdout
 
 
 def test_parse_raw_stdout_converts_vad_segments_to_absolute_time(tmp_path: Path):
