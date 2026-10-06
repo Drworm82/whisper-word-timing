@@ -144,6 +144,16 @@ def main() -> int:
             metadata = {}
     capture_device = metadata.get("capture_device", "PENDIENTE")
     return_code = metadata.get("return_code", "PENDIENTE")
+    parameters = metadata.get("parameters", {})
+    mode = parameters.get("mode", "normal")
+    step_ms = parameters.get("step_ms")
+    length_ms = parameters.get("length_ms")
+    keep_ms = parameters.get("keep_ms")
+    vad_threshold = parameters.get("vad_threshold")
+    if mode == "vad":
+        configuration = f"--step {step_ms} --length {length_ms} --vad-thold {vad_threshold} -nf -c {capture_device} -l es -t 4"
+    else:
+        configuration = f"--step {step_ms} --length {length_ms} --keep {keep_ms} -nf -c {capture_device} -l es -t 4"
 
     first_timestamp = timed_rows[0][0] if timed_rows else None
     last_timestamp = timed_rows[-1][0] if timed_rows else None
@@ -158,7 +168,7 @@ def main() -> int:
 - Duración: {format_seconds(span.total_seconds() if span else None)}
 - Fuente: dispositivo #{capture_device}
 - Modelo: ggml-large-v3-turbo.bin
-- Configuración: --step 1000 --length 8000 --keep 1000 -nf -c {capture_device} -l es -t 4
+- Modo STT: {mode}\n- Configuración: {configuration}
 - Backend: Vulkan
 
 ## Continuidad
@@ -184,7 +194,7 @@ def main() -> int:
 ## Cascadas / repeticiones
 - Sin filtro: PENDIENTE DE REVISIÓN MANUAL
 - Con filtro: {gracias} ocurrencias de "gracias" detectadas en los bloques parseados (case-insensitive)
-- Observaciones: PENDIENTE DE REVISIÓN MANUAL
+- Observaciones: PENDIENTE DE REVISIÓN MANUAL\n- Nota VAD: `transcript_live.txt` contiene texto incremental después de deduplicar snapshots solapados.
 
 ## Recursos
 - GPU dedicada total máxima reportada: {format_number(max_gpu, "MB")}
