@@ -1,0 +1,43 @@
+from transcribir import VadDeduplicator, longest_prefix_overlap
+
+
+def test_vad_removes_repeated_prefix_from_sliding_window():
+    d = VadDeduplicator()
+    first = d.emit_new(
+        "Muy buenas tardes. La Universidad Nacional Autónoma de México, "
+        "a través del Programa Universitario de Gobierno, la Facultad de Economía."
+    )
+    second = d.emit_new(
+        "La Universidad Nacional Autónoma de México, a través del Programa "
+        "Universitario de Gobierno, la Facultad de Economía y las Facultades "
+        "de Contaduría y Administración."
+    )
+    assert first.startswith("Muy buenas tardes.")
+    assert second == "y las Facultades de Contaduría y Administración."
+
+
+def test_vad_handles_prefix_that_started_inside_previous_window():
+    d = VadDeduplicator()
+    d.emit_new(
+        "Muy buenas tardes. La Universidad Nacional Autónoma de México, a través "
+        "del Programa Universitario de Gobierno, la Facultad de Economía y las "
+        "Facultades de Contaduría y Administración, Ciencias Políticas y Sociales."
+    )
+    second = d.emit_new(
+        "México a través del Programa Universitario de Gobierno, la Facultad de "
+        "Economía y las Facultades de Contaduría y Administración, Ciencias "
+        "Políticas y Sociales, Derecho, Filosofía y Letras."
+    )
+    assert second == "Derecho, Filosofía y Letras."
+
+
+def test_vad_keeps_new_utterance_when_no_overlap_exists():
+    d = VadDeduplicator()
+    d.emit_new("Presiden este acto la maestra Lorena Rodríguez León.")
+    second = d.emit_new("Muchas gracias, muy buenas tardes a todos y a todas.")
+    assert second == "Muchas gracias, muy buenas tardes a todos y a todas."
+
+
+def test_longest_prefix_overlap_requires_meaningful_sequence():
+    assert longest_prefix_overlap("hola mundo prueba", "mundo prueba nueva frase") == 2
+    assert longest_prefix_overlap("hola mundo", "mundo nuevo") == 0
