@@ -17,7 +17,9 @@ from transcribir import (
     CommittedSegment,
     VadSegment,
     VadTemporalReconciler,
+    is_bad_hallucination,
     parse_vad_segment,
+    reconcile_boundary,
 )
 
 
@@ -121,7 +123,7 @@ def parse_live_debug_committed(
     flush_window()
 
     committed.sort(key=lambda item: (item.t0_ms, item.t1_ms))
-    return [
+    raw_segments = [
         TranscriptSegment(
             session_id=path.parent.name,
             t0_ms=segment.t0_ms,
@@ -131,7 +133,29 @@ def parse_live_debug_committed(
         for segment in committed
         if segment.text.strip()
     ]
+    return stabilize_committed_segments(raw_segments)
 
+
+
+def stabilize_committed_segments(segments: list[TranscriptSegment]) -> list[TranscriptSegment]:
+    """Apply Sprint 1 text cleanup to the committed timeline."""
+    ordered = sorted(segments, key=lambda item: (item.t0_ms, item.t1_ms))
+    stable: list[TranscriptSegment] = []
+    for segment in ordered:
+        text = segment.text.strip()
+        if not text or is_bad_hallucination(text):
+            continue
+        current = TranscriptSegment(segment.session_id, segment.t0_ms, segment.t1_ms, text)
+        if not stable:
+            stable.append(current)
+            continue
+        previous = stable[-1]
+        previous_text, current_text = reconcile_boundary(previous.text, current.text)
+        if previous_text != previous.text:
+            stable[-1] = TranscriptSegment(previous.session_id, previous.t0_ms, previous.t1_ms, previous_text)
+        if current_text.strip():
+            stable.append(TranscriptSegment(current.session_id, current.t0_ms, current.t1_ms, current_text.strip()))
+    return stable
 
 def session_inventory(session_dir: Path) -> dict:
     files = sorted(p for p in session_dir.rglob("*") if p.is_file())
