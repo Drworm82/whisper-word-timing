@@ -281,4 +281,3 @@ def test_temporal_reconciler_resolves_pending_segment_crossing_committed_horizon
     assert [s.text for s in committed] == ["cuatro cinco seis"]
     assert r.committed_horizon_ms == 252924
     assert partial == []
-\n
