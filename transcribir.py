@@ -219,16 +219,17 @@ def drop_leading_words(text: str, count: int) -> str:
 
 
 def longest_prefix_overlap(previous: str, current: str, minimum_words: int = 3) -> int:
+    """Return the largest current-prefix found contiguously in the previous window."""
     prev = normalized_words(previous)
     curr = normalized_words(current)
     if len(curr) < minimum_words or len(prev) < minimum_words:
         return 0
 
-    for n in range(min(len(curr), len(prev)), minimum_words - 1, -1):
+    max_n = min(len(curr), len(prev))
+    for n in range(max_n, minimum_words - 1, -1):
         target = curr[:n]
-        for index in range(len(prev) - n + 1):
-            if prev[index:index + n] == target:
-                return n
+        if any(prev[index:index + n] == target for index in range(len(prev) - n + 1)):
+            return n
     return 0
 
 
