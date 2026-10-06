@@ -28,6 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--capture-device", type=int, default=2)
     parser.add_argument("--output-root", type=Path, default=Path("sessions"))
     parser.add_argument("--wrapper", type=Path, default=Path("transcribir.py"))
+    parser.add_argument("--resource-monitor", type=Path, default=Path("monitor_s1_resources.py"))
     return parser
 
 
@@ -40,6 +41,8 @@ def main() -> int:
         raise SystemExit(f"No existe el modelo: {args.model}")
     if not args.wrapper.is_file():
         raise SystemExit(f"No existe el wrapper: {args.wrapper}")
+    if not args.resource_monitor.is_file():
+        raise SystemExit(f"No existe el monitor de recursos: {args.resource_monitor}")
 
     session_dir = args.output_root / session_name()
     session_dir.mkdir(parents=True, exist_ok=False)
@@ -75,6 +78,18 @@ def main() -> int:
         bufsize=1,
     )
 
+    resource_path = session_dir / "resource_usage.csv"
+    resource_monitor = subprocess.Popen(
+        [
+            sys.executable,
+            str(args.resource_monitor),
+            str(process.pid),
+            str(resource_path),
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
     assert process.stdout is not None
     assert process.stderr is not None
 
@@ -108,6 +123,14 @@ def main() -> int:
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+
+    if resource_monitor.poll() is None:
+        resource_monitor.terminate()
+        try:
+            resource_monitor.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            resource_monitor.kill()
+            resource_monitor.wait()
 
     stderr = process.stderr.read()
     if stderr.strip():
