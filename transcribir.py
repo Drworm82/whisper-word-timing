@@ -264,7 +264,7 @@ class VadDeduplicator:
         previous = self.committed_words[-self.history_words:]
         overlap = 0
         max_n = min(len(previous), len(current_words))
-        for n in range(max_n, 2, -1):
+        for n in range(max_n, 7, -1):
             target = current_words[:n]
             if any(
                 previous[index:index + n] == target
