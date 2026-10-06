@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 
 SPLIT_TIMESTAMP_PREFIX_RE = re.compile(
@@ -134,6 +135,15 @@ def main() -> int:
 
     gracias = sum(len(GRACIAS_RE.findall(text)) for _, text in rows)
     max_cpu, max_gpu, resource_samples = resource_metrics(session)
+    metadata = {}
+    metadata_path = session / "session_meta.json"
+    if metadata_path.is_file():
+        try:
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            metadata = {}
+    capture_device = metadata.get("capture_device", "PENDIENTE")
+    return_code = metadata.get("return_code", "PENDIENTE")
 
     first_timestamp = timed_rows[0][0] if timed_rows else None
     last_timestamp = timed_rows[-1][0] if timed_rows else None
@@ -146,13 +156,14 @@ def main() -> int:
 ## Sesión
 - Fecha: {date_value}
 - Duración: {format_seconds(span.total_seconds() if span else None)}
-- Fuente: ver configuración de la sesión
+- Fuente: dispositivo #{capture_device}
 - Modelo: ggml-large-v3-turbo.bin
-- Configuración: --step 1000 --length 8000 --keep 1000 -nf -c 2 -l es -t 4
+- Configuración: --step 1000 --length 8000 --keep 1000 -nf -c {capture_device} -l es -t 4
 - Backend: Vulkan
 
 ## Continuidad
-- Crashes: PENDIENTE DE PRUEBA LOCAL
+- Código de salida del wrapper: {return_code}
+- Crashes: PENDIENTE DE REVISIÓN DE LOG
 - Reinicios manuales: PENDIENTE DE PRUEBA LOCAL
 - Número de bloques: {len(rows)}
 - Bloques con timestamp ISO-8601: {timestamp_count}
