@@ -1,94 +1,103 @@
-# Sprint 1 — Validación final
+# Sprint 1 — Estado de validación
 
-## Estado
+## Estado actual
 
-**FULLY VALIDATED**
+**FUNCTIONAL / VALIDATION PARTIAL**
 
-Sprint 1 queda cerrado para su alcance funcional: captura de audio real, transcripción en vivo, persistencia del texto, timestamp de llegada, integridad del registro y procesamiento de métricas.
+No se declara **FULLY VALIDATED** todavía.
 
-## Evidencia validada
+La implementación funcional está probada. Faltan evidencias instrumentales de una sesión de cierre para los criterios de rendimiento y observación.
 
-| Criterio | Resultado |
+## Evidencia ya confirmada
+
+| Criterio | Estado |
 |---|---|
-| `whisper-stream` ejecuta | OK |
-| SDL2 requerido por `whisper-stream` | OK |
-| Backend Vulkan | OK |
-| GPU detectada | AMD Radeon RX 6600 XT |
-| Modelo | `ggml-large-v3-turbo.bin` |
+| whisper-stream inicia | OK |
+| SDL2 | OK |
+| Vulkan | OK |
+| AMD Radeon RX 6600 XT detectada | OK |
+| ggml-large-v3-turbo | OK |
 | Captura de audio | OK |
-| Micrófono directo | Dispositivo #5 validado |
-| Transcripción en vivo | OK |
-| Runner `run_sprint1.py` | OK |
-| Persistencia `transcript_live.txt` | OK |
+| Micrófono #5 validado | OK |
+| Transcripción real | OK |
+| Runner Sprint 1 | OK |
+| Persistencia de transcript | OK |
 | Integridad de timestamps | OK |
 | Parser de métricas | 4/4 tests |
-| Sesión histórica procesable | OK |
-| Continuidad de hipótesis | 21 hipótesis / 20 intervalos |
-| Intervalo medio entre hipótesis | 7168 ms |
-| Intervalo mínimo | 7063 ms |
-| Intervalo máximo | 7203 ms |
-| Evidencia de errores/crashes en log revisado | No encontrada |
-| Detección de voz por micrófono #5 | OK |
+| Corrección de NUL real | OK |
+| Reconciliación de fronteras | OK |
+| Evidencia de crash/reinicio en logs revisados | No encontrada |
+| Intervalos de hipótesis históricos | 21 hipótesis / 20 intervalos |
 
-## Integridad de timestamps
+## Evidencia que falta para FULLY VALIDATED
 
-Se detectó y corrigió una condición real de escritura concurrente que podía dividir un timestamp entre líneas.
+| Criterio | Estado |
+|---|---|
+| Sesión final de ~30 min | PENDIENTE |
+| Revisión manual de ~5 min | PENDIENTE |
+| CPU máxima instrumental | INSTRUMENTADA; falta sesión |
+| VRAM dedicada máxima instrumental | INSTRUMENTADA; falta sesión |
+| Cinco referencias de latencia | PENDIENTE |
+| Mediana de latencia | PENDIENTE |
+| Peor caso de latencia | PENDIENTE |
+| Cierre final de métricas | PENDIENTE |
 
-La solución establecida es:
+## Instrumentación añadida
 
-1. `run_sprint1.py` es el único propietario de `transcript_live.txt`.
-2. `transcribir.py` puede ejecutarse con `--no-transcript`.
-3. El parser reconstruye únicamente el patrón conocido de timestamp dividido.
-4. Se normalizan NUL reales antes del reconocimiento.
-5. La regresión quedó cubierta por pruebas automatizadas.
+Cada nueva sesión del runner genera:
 
-Resultado final de la suite local:
+- session_meta.json
+- resource_usage.csv
+- raw_stdout.log
+- transcript_live.txt
+- live_debug.log
 
-```
-4 passed
-```
+resource_usage.csv mide, cuando Windows expone el contador:
 
-## Sesión real
+- CPU del proceso whisper-stream;
+- memoria residente del proceso;
+- memoria dedicada de GPU.
 
-La sesión `20261005_203508` produjo:
+No se rellenan métricas ausentes.
 
-- 29 bloques.
-- 1 timestamp ISO-8601 identificable en la sesión histórica revisada.
-- 4 apariciones de «Gracias.».
-- 21 hipótesis registradas en `live_debug.log`.
-- 20 intervalos medidos.
-- Intervalo medio: 7168 ms.
-- Intervalo mínimo: 7063 ms.
-- Intervalo máximo: 7203 ms.
+## Latencia
 
-Una segunda sesión con el micrófono #5 confirmó captura directa y transcripción de voz real.
+El timestamp de transcript_live.txt es t_llegada.
 
-## Alcance y limitación
+No se debe llamar t_hablado.
 
-El timestamp de `transcript_live.txt` es **t_llegada**, no `t_hablado`.
+La validación final requiere cinco referencias independientes. Para cada referencia:
 
-Por tanto, esta validación confirma la funcionalidad y la integridad del flujo de Sprint 1. No debe interpretarse como una medición científica de latencia boca→log.
+1. registrar un instante de referencia inmediatamente antes de pronunciar una frase;
+2. pronunciar una frase inequívoca;
+3. localizar el primer bloque correspondiente que llegue al transcript;
+4. calcular t_llegada - t_referencia;
+5. documentar que el resultado es una estimación de latencia de referencia, no una medición acústica exacta del inicio de voz.
 
-CPU/VRAM máximos tampoco quedaron medidos de forma instrumental en la sesión histórica; no se inventan valores.
+Si se requiere una medición acústica estricta de boca→log, deberá añadirse posteriormente un capturador independiente de onset de audio.
 
-Estas dos métricas quedan como **observabilidad futura**, no como defecto funcional del Sprint 1.
+## Prueba final requerida
 
-## Fuera de alcance
+Usar el dispositivo realmente validado en la máquina:
 
-No se implementó:
+#5 Micrófono (Logi USB Headset)
 
-- detector de preguntas;
-- Gemini;
-- RAG;
-- overlay;
-- OBS;
-- pipeline completo;
-- nuevo motor STT;
-- cambio de modelo;
-- cambio de parámetros STT.
+Ejecutar una sesión de aproximadamente 30 minutos con audio real o una reproducción controlada equivalente.
 
-## Cierre
+Después:
 
-**Sprint 1: FULLY VALIDATED.**
+1. ejecutar metricas_s1.py sobre la sesión;
+2. revisar resource_usage.csv;
+3. revisar aproximadamente 5 minutos consecutivos de transcript_live.txt;
+4. registrar cinco referencias de latencia;
+5. completar el veredicto.
 
-La siguiente etapa puede comenzar sobre esta base sin modificar el alcance ni reabrir Sprint 1, salvo que aparezca una regresión reproducible.
+## Regla de cierre
+
+Sólo cuando todos los criterios obligatorios tengan evidencia suficiente:
+
+**Sprint 1 = FULLY VALIDATED**
+
+Hasta entonces:
+
+**Sprint 1 = FUNCTIONAL / VALIDATION PARTIAL**
