@@ -279,6 +279,15 @@ def main() -> int:
                 name,
                 segments,
             )
+            total_rows += rows_written
+            all_rows.extend(load_candidate_rows(candidate_path))
+
+    diagnostics = summarize_candidates(all_rows)
+    diagnostics_path = args.output.with_name("sprint2_diagnostics.json")
+    diagnostics_path.write_text(
+        json.dumps(diagnostics, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
 
     args.inventory_output.write_text(
         json.dumps(
@@ -298,6 +307,7 @@ def main() -> int:
             "sessions": len(inventory),
             "candidate_rows_written": total_rows,
             "inventory": str(args.inventory_output),
+            "diagnostics": str(diagnostics_path),
         },
         ensure_ascii=False,
     ))
