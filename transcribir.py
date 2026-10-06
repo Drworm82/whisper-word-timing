@@ -238,24 +238,44 @@ def longest_prefix_overlap(previous: str, current: str, minimum_words: int = 3) 
 
 
 class VadDeduplicator:
-    """Remove the repeated prefix produced by overlapping VAD windows."""
+    """Remove repeated text across overlapping VAD windows."""
 
-    def __init__(self) -> None:
-        self.previous_window = ""
+    def __init__(self, history_size: int = 8) -> None:
+        self.previous_windows: list[str] = []
+        self.history_size = history_size
+
+    @staticmethod
+    def _is_pathological_repetition(text: str) -> bool:
+        normalized = normalized_words(text)
+        return len(normalized) >= 4 and len(set(normalized)) == 1
 
     def emit_new(self, current_window: str) -> str:
         current_window = clean_text(current_window)
         if not current_window:
             return ""
 
-        if not self.previous_window:
-            self.previous_window = current_window
-            return current_window
+        # Whisper can occasionally produce a pathological VAD window such as
+        # "y y y y y". It is not useful transcript content.
+        if self._is_pathological_repetition(current_window):
+            self.previous_windows.append(current_window)
+            self.previous_windows = self.previous_windows[-self.history_size:]
+            return ""
 
-        overlap = longest_prefix_overlap(self.previous_window, current_window)
-        new_text = drop_leading_words(current_window, overlap) if overlap else current_window
+        best_overlap = 0
+        for previous in reversed(self.previous_windows):
+            best_overlap = max(
+                best_overlap,
+                longest_prefix_overlap(previous, current_window),
+            )
 
-        self.previous_window = current_window
+        new_text = (
+            drop_leading_words(current_window, best_overlap)
+            if best_overlap
+            else current_window
+        )
+
+        self.previous_windows.append(current_window)
+        self.previous_windows = self.previous_windows[-self.history_size:]
         return new_text
 
 
