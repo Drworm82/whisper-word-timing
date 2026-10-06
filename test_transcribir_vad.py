@@ -71,3 +71,22 @@ def test_vad_does_not_match_an_interior_occurrence_as_boundary():
         "Ciencias Políticas y Sociales."
     )
     assert second == "Ciencias Políticas y Sociales."
+
+
+def test_vad_deduplicates_against_committed_suffix_not_just_previous_window():
+    d = VadDeduplicator()
+    assert d.emit_new("así como la Facultad de Estudios Superiores Acatlán.") == "así como la Facultad de Estudios Superiores Acatlán."
+    assert d.emit_new(
+        "así como la Facultad de Estudios Superiores Acatlán, y la Facultad de Estudios Superiores Acatlán,"
+    ) == "y la Facultad de Estudios Superiores Acatlán,"
+    assert d.emit_new(
+        "así como la Facultad de Estudios Superiores Acatlán, se honran con la presencia de todas y todos ustedes."
+    ) == "se honran con la presencia de todas y todos ustedes."
+
+
+def test_vad_dedup_does_not_delete_when_no_committed_suffix_match():
+    d = VadDeduplicator()
+    d.emit_new("La Facultad de Economía y las Facultades de Contaduría y Administración.")
+    assert d.emit_new(
+        "La Facultad de Economía y además tenemos un anuncio nuevo."
+    ) == "La Facultad de Economía y además tenemos un anuncio nuevo."
