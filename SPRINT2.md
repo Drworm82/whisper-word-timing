@@ -6,7 +6,7 @@
 
 Se creó la infraestructura offline sobre la base 802f6c758a7333aa3ff4abd90d8166c8d146d768, pero el repositorio no contiene el corpus real ni la sesión sessions\20261006_144142.
 
-La implementación no debe considerarse validada hasta disponer de sesiones reales y etiquetas manuales.
+La implementación no debe considerarse validada hasta disponer de sesiones reales y etiquetas manuales. La sesión local `20261006_144142` ya sirve como corpus de desarrollo cuando sus artefactos se encuentran disponibles localmente, pero sus resultados no se convierten en métricas finales sin etiquetado.
 
 ## Base
 
@@ -41,7 +41,7 @@ No se fabrican estos resultados.
 - agrupamiento offline de segmentos comprometidos;
 - candidatos G = 0.8, 1.0, 1.5, 2.0 y 3.0 s;
 - R1: presencia de ¿ o ?;
-- R2: inicio con interrogativo;
+- R2: inicio con interrogativo mediante heurística léxica conservadora; el `que` inicial sin puntuación se excluye por su alta ambigüedad.
 - evaluación independiente de R1 y R2;
 - evaluación R1 OR R2;
 - métricas precision, recall, F1, FP y FN;
