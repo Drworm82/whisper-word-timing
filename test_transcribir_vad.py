@@ -1,4 +1,4 @@
-from transcribir import VadDeduplicator, longest_prefix_overlap, parse_vad_segment
+from transcribir import VadDeduplicator, VadSegment, VadTemporalReconciler, longest_prefix_overlap, parse_vad_segment
 
 
 def test_vad_removes_repeated_prefix_from_sliding_window():
@@ -107,3 +107,38 @@ def test_parse_vad_segment_converts_relative_timestamp_to_absolute():
 
 def test_parse_vad_segment_rejects_non_segment_line():
     assert parse_vad_segment("### Transcription 4 END", 17627.0) is None
+
+
+def test_temporal_reconciler_commits_segments_away_from_window_edge():
+    r = VadTemporalReconciler(edge_margin_ms=1500)
+    segments = [
+        VadSegment(0, 5000, 50000, 55000, "segmento estable"),
+        VadSegment(5000, 28500, 55000, 78500, "segmento de borde"),
+    ]
+    committed, partial = r.process_window(segments, 80000)
+    assert [s.text for s in committed] == ["segmento estable"]
+    assert [s.text for s in partial] == ["segmento de borde"]
+    assert r.committed_horizon_ms == 55000
+
+
+def test_temporal_reconciler_does_not_reemit_already_committed_audio():
+    r = VadTemporalReconciler(edge_margin_ms=1500)
+    first = [VadSegment(0, 5000, 50000, 55000, "uno")]
+    committed, _ = r.process_window(first, 80000)
+    assert [s.text for s in committed] == ["uno"]
+
+    repeated = [VadSegment(0, 5000, 50000, 55000, "uno revisado")]
+    committed, partial = r.process_window(repeated, 90000)
+    assert committed == []
+    assert partial == []
+    assert [s.text for s in r.committed] == ["uno"]
+
+
+def test_temporal_reconciler_uses_absolute_time_across_nonconsecutive_windows():
+    r = VadTemporalReconciler(edge_margin_ms=1500)
+    first = [VadSegment(0, 5000, 0, 5000, "primero")]
+    second = [VadSegment(0, 5000, 53451, 58451, "segundo")]
+    committed, _ = r.process_window(first, 30000)
+    assert [s.text for s in committed] == ["primero"]
+    committed, _ = r.process_window(second, 83451)
+    assert [s.text for s in committed] == ["segundo"]
