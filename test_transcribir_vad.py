@@ -39,5 +39,5 @@ def test_vad_keeps_new_utterance_when_no_overlap_exists():
 
 
 def test_longest_prefix_overlap_requires_meaningful_sequence():
-    assert longest_prefix_overlap("hola mundo prueba", "mundo prueba nueva frase") == 2
+    assert longest_prefix_overlap("hola mundo prueba final", "mundo prueba final nueva frase") == 3
     assert longest_prefix_overlap("hola mundo", "mundo nuevo") == 0
