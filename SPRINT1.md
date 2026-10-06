@@ -12,9 +12,9 @@ No se modifica el motor STT ni se implementan funciones de Sprint 2 o posteriore
 
 - Reutiliza `transcribir.py`, el wrapper existente del repositorio.
 - Mantiene los parámetros STT actuales:
-  - `--step 1000`
-  - `--length 8000`
-  - `--keep 1000`
+  - modo VAD: `--step 0`
+  - ventana: `--length 30000`
+  - umbral VAD: `--vad-thold 0.6`
   - `-nf`
   - `-c` con el dispositivo indicado
   - `-l es`
@@ -107,7 +107,7 @@ s1_metricas.md
 
 Los campos que requieren observación física o juicio humano permanecen como `PENDIENTE DE PRUEBA LOCAL`.
 
-El runner también genera `session_meta.json` y `resource_usage.csv`. El segundo contiene muestras instrumentales de CPU, memoria del proceso y memoria dedicada de GPU cuando Windows expone el contador correspondiente.
+El runner también genera `session_meta.json` y `resource_usage.csv`. En modo VAD, `transcribir.py` consume los bloques timestamped de `whisper-stream` y deduplica los snapshots solapados antes de entregarlos al transcript. El segundo contiene muestras instrumentales de CPU, memoria del proceso y memoria dedicada de GPU cuando Windows expone el contador correspondiente.
 
 ## Sesión de cierre para validación
 
@@ -183,6 +183,10 @@ Registrar desde la máquina real:
 - CPU máxima.
 
 No se deben inventar estos valores.
+
+## Modo VAD y deduplicación
+
+El modo de validación usa `whisper-stream` con ventana deslizante de 30 segundos y VAD. Whisper vuelve a procesar parte del audio anterior; por eso el wrapper no concatena cada snapshot completo. Busca el prefijo del nuevo snapshot dentro de la ventana anterior y conserva solamente la continuación nueva. Esta deduplicación es una capa del Worker, no una afirmación sobre el funcionamiento interno de Parakeet/Speechmatics.
 
 ## Sin filtro vs. con filtro
 
