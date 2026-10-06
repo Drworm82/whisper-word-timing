@@ -199,7 +199,7 @@ def reconcile_boundary(previous: str, current: str) -> tuple[str, str]:
 
 
 VAD_SEGMENT_RE = re.compile(r"^\s*\[\d{2}:\d{2}:\d{2}\.\d{3}\s+-->\s+\d{2}:\d{2}:\d{2}\.\d{3}\]\s*(.*)$")
-VAD_START_RE = re.compile(r"^\s*###\s+Transcription\s+\d+\s+START\b", re.I)
+VAD_START_RE = re.compile(r"^\s*###\s+Transcription\s+(\d+)\s+START\s*\|\s*t0\s*=\s*([0-9.]+)\s*ms\s*\|\s*t1\s*=\s*([0-9.]+)\s*ms\s*$", re.I)
 VAD_END_RE = re.compile(r"^\s*###\s+Transcription\s+\d+\s+END\b", re.I)
 
 
@@ -321,6 +321,8 @@ def run_vad_stream(
     in_transcription = False
     transcription_number = 0
     transcription_lines: list[str] = []
+    transcription_t0_ms: float | None = None
+    transcription_t1_ms: float | None = None
 
     try:
         assert proc.stdout is not None
@@ -333,11 +335,13 @@ def run_vad_stream(
                 decoded = clean_ansi(raw_line.decode("utf-8", errors="replace")).rstrip("\r\n")
                 cleaned = clean_text(decoded)
 
-                if VAD_START_RE.match(cleaned):
+                start_match = VAD_START_RE.match(cleaned)
+                if start_match:
                     in_transcription = True
                     transcription_lines = []
-                    match = re.search(r"Transcription\s+(\d+)", cleaned, re.I)
-                    transcription_number = int(match.group(1)) if match else transcription_number + 1
+                    transcription_number = int(start_match.group(1))
+                    transcription_t0_ms = float(start_match.group(2))
+                    transcription_t1_ms = float(start_match.group(3))
                     continue
 
                 if in_transcription and VAD_END_RE.match(cleaned):
@@ -346,6 +350,7 @@ def run_vad_stream(
                     new_text = deduplicator.emit_new(window)
                     debug.write(
                         f"VAD_TRANSCRIPTION {transcription_number}: "
+                        f"t0_ms={transcription_t0_ms} t1_ms={transcription_t1_ms} "
                         f"window_chars={len(window)} new_chars={len(new_text)}: {new_text}\n"
                     )
                     debug.flush()
