@@ -41,3 +41,19 @@ def test_vad_keeps_new_utterance_when_no_overlap_exists():
 def test_longest_prefix_overlap_requires_meaningful_sequence():
     assert longest_prefix_overlap("hola mundo prueba final", "mundo prueba final nueva frase") == 3
     assert longest_prefix_overlap("hola mundo", "mundo nuevo") == 0
+
+
+def test_vad_uses_recent_history_when_previous_window_is_bad():
+    d = VadDeduplicator()
+    d.emit_new("Muy buenas tardes. La Universidad Nacional Autónoma de México, a través del Programa Universitario de Gobierno.")
+    d.emit_new("y y y y y")
+    second = d.emit_new(
+        "Muy buenas tardes. La Universidad Nacional Autónoma de México, a través "
+        "del Programa Universitario de Gobierno, la Facultad de Economía."
+    )
+    assert second == "la Facultad de Economía."
+
+
+def test_vad_suppresses_pathological_single_word_repetition():
+    d = VadDeduplicator()
+    assert d.emit_new("y y y y y") == ""
