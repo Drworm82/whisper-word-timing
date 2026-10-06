@@ -331,6 +331,10 @@ class VadTemporalReconciler:
     def __init__(self, edge_margin_ms: float = 1500.0) -> None:
         self.edge_margin_ms = edge_margin_ms
         self.committed: list[CommittedSegment] = []
+        # Pending is a provisional timeline that survives across windows.
+        # A new Whisper window may revise/resegment this tail, but it must not
+        # erase audio that the newer window does not cover.
+        self.pending: list[VadSegment] = []
         self.partial: list[VadSegment] = []
         self.committed_horizon_ms = -1.0
 
@@ -341,6 +345,79 @@ class VadTemporalReconciler:
     def _already_committed(self, segment: VadSegment) -> bool:
         return segment.absolute_t1_ms <= self.committed_horizon_ms
 
+    @staticmethod
+    def _overlaps(left: VadSegment, right: VadSegment) -> bool:
+        return (
+            left.absolute_t0_ms < right.absolute_t1_ms
+            and right.absolute_t0_ms < left.absolute_t1_ms
+        )
+
+    @staticmethod
+    def _new_hypothesis_covers_pending(
+        new: VadSegment,
+        old: VadSegment,
+    ) -> bool:
+        # Replace an old provisional segment only when the new hypothesis
+        # covers its beginning (or contains it). If the new window starts in
+        # the middle of the old segment, it only observes the tail; replacing
+        # the whole old segment would lose its uncovered prefix.
+        return new.absolute_t0_ms <= old.absolute_t0_ms and new.absolute_t1_ms > old.absolute_t0_ms
+
+    def _merge_pending(
+        self,
+        new_segments: list[VadSegment],
+        window_t0_ms: float,
+    ) -> None:
+        kept: list[VadSegment] = [
+            segment
+            for segment in self.pending
+            if segment.absolute_t1_ms <= window_t0_ms
+        ]
+
+        overlapping_old = [
+            segment
+            for segment in self.pending
+            if self._overlaps(segment, new_segments[0])
+        ] if new_segments else []
+
+        for new in new_segments:
+            if self._already_committed(new):
+                continue
+
+            overlaps = [
+                old for old in self.pending
+                if self._overlaps(old, new)
+            ]
+            replaceable = [
+                old for old in overlaps
+                if self._new_hypothesis_covers_pending(new, old)
+            ]
+
+            if replaceable:
+                replaced = {id(old) for old in replaceable}
+                kept = [
+                    old for old in kept
+                    if id(old) not in replaced
+                ]
+
+            if overlaps and not replaceable:
+                # The new window starts inside an existing provisional
+                # segment. Keep the older segment intact so its uncovered
+                # prefix cannot disappear. The new tail is represented by
+                # the existing hypothesis until a future window can replace
+                # it from the beginning.
+                continue
+
+            if not overlaps:
+                kept.append(new)
+            else:
+                kept.extend(new_segments if False else [new])
+
+        self.pending = sorted(
+            kept,
+            key=lambda item: (item.absolute_t0_ms, item.absolute_t1_ms),
+        )
+
     def process_window(
         self,
         segments: list[VadSegment],
@@ -349,18 +426,28 @@ class VadTemporalReconciler:
         if not segments:
             return [], self.partial
 
-        ordered = sorted(segments, key=lambda item: (item.absolute_t0_ms, item.absolute_t1_ms))
+        ordered = sorted(
+            segments,
+            key=lambda item: (item.absolute_t0_ms, item.absolute_t1_ms),
+        )
+        window_t0_ms = min(segment.absolute_t0_ms for segment in ordered)
         cutoff_ms = window_t1_ms - self.edge_margin_ms
-        candidates = [
-            segment
-            for segment in ordered
-            if not self._already_committed(segment)
-        ]
+
+        self._merge_pending(ordered, window_t0_ms)
 
         newly_committed: list[CommittedSegment] = []
-        partial: list[VadSegment] = []
+        remaining: list[VadSegment] = []
 
-        for segment in candidates:
+        for segment in self.pending:
+            if segment.absolute_t1_ms <= self.committed_horizon_ms:
+                continue
+
+            # A segment crossing the committed horizon cannot be emitted
+            # safely because its text also contains already committed audio.
+            if segment.absolute_t0_ms < self.committed_horizon_ms:
+                remaining.append(segment)
+                continue
+
             if segment.absolute_t1_ms <= cutoff_ms:
                 committed = CommittedSegment(
                     t0_ms=segment.absolute_t0_ms,
@@ -373,20 +460,19 @@ class VadTemporalReconciler:
                     self.committed_horizon_ms, committed.t1_ms
                 )
             else:
-                partial.append(segment)
+                remaining.append(segment)
 
-        self.partial = partial
+        self.pending = remaining
+        self.partial = list(remaining)
 
         if newly_committed:
             self.committed.sort(key=lambda item: (item.t0_ms, item.t1_ms))
-            # Keep the horizon monotonic; future windows cannot re-emit audio
-            # already committed even if their own t0/t1 are non-consecutive.
             self.committed_horizon_ms = max(
                 self.committed_horizon_ms,
                 max(segment.t1_ms for segment in self.committed),
             )
 
-        return newly_committed, partial
+        return newly_committed, self.partial
 
 def run_vad_stream(
     exe: Path,
