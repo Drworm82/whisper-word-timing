@@ -44,7 +44,6 @@ def test_stabilize_committed_segments_removes_repeated_boundary():
 
     assert [s.text for s in stable] == [
         "Muy buenas tardes.",
-        "Muy buenas tardes.",
         "¿Por qué es tan complejo gobernar?",
     ]
 
