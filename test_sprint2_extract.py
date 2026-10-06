@@ -18,3 +18,13 @@ def test_parse_raw_stdout_converts_vad_segments_to_absolute_time(tmp_path: Path)
     assert segments[0].t0_ms == 53451
     assert segments[0].t1_ms == 59451
     assert segments[0].text == "Hola mundo."
+
+
+def test_live_debug_replay(tmp_path):
+    p = tmp_path / 'live_debug.log'
+    p.write_text('VAD_TRANSCRIPTION 0: t0_ms=0.0 t1_ms=30000.0 window_chars=11 committed_chars=11 partial_segments=0 committed_horizon_ms=6000.0: Hola mundo.\nVAD_SEGMENT 0.0: rel_t0_ms=0.0 rel_t1_ms=6000.0 abs_t0_ms=0.0 abs_t1_ms=6000.0: Hola mundo.\n', encoding='utf-8')
+    segments = parse_live_debug_committed(p)
+    assert len(segments) == 1
+    assert segments[0].t0_ms == 0
+    assert segments[0].t1_ms == 6000
+    assert segments[0].text == 'Hola mundo.'
