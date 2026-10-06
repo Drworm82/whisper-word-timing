@@ -31,7 +31,7 @@ def _normalize_split_timestamp_lines(lines: list[str]) -> list[str]:
     while index < len(lines):
         current = lines[index].replace("\x00", "").strip()
         if index + 1 < len(lines) and SPLIT_TIMESTAMP_PREFIX_RE.fullmatch(current):
-            following = lines[index + 1].replace("\\x00", "").strip()
+            following = lines[index + 1].replace("\x00", "").strip()
             suffix = SPLIT_TIMESTAMP_SUFFIX_RE.fullmatch(following)
             if suffix:
                 normalized.append(f"[{current[1:]}{suffix.group('offset')}] {suffix.group('text')}".rstrip())
@@ -49,7 +49,7 @@ def parse_timestamped_transcript(path: Path) -> list[tuple[datetime | None, str]
     lines = _normalize_split_timestamp_lines(path.read_text(encoding="utf-8").splitlines())
 
     for raw_line in lines:
-        line = raw_line.replace("\\x00", "").strip()
+        line = raw_line.replace("\x00", "").strip()
         if not line:
             continue
 
@@ -79,13 +79,13 @@ def resource_metrics(session: Path) -> tuple[float | None, float | None, int]:
         for row in csv.DictReader(fh):
             rows += 1
             try:
-                if row.get("cpu_percent"):
-                    cpu_values.append(float(row["cpu_percent"]))
+                if row.get("cpu_percent_process_tree"):
+                    cpu_values.append(float(row["cpu_percent_process_tree"]))
             except ValueError:
                 pass
             try:
-                if row.get("gpu_dedicated_mb"):
-                    gpu_values.append(float(row["gpu_dedicated_mb"]))
+                if row.get("gpu_dedicated_total_mb"):
+                    gpu_values.append(float(row["gpu_dedicated_total_mb"]))
             except ValueError:
                 pass
 
@@ -187,9 +187,9 @@ def main() -> int:
 - Observaciones: PENDIENTE DE REVISIÓN MANUAL
 
 ## Recursos
-- VRAM máxima dedicada reportada: {format_number(max_gpu, "MB")}
+- GPU dedicada total máxima reportada: {format_number(max_gpu, "MB")}
 - Muestras de recursos: {resource_samples}
-- CPU máxima del proceso: {format_number(max_cpu, "%")}
+- CPU máxima del árbol de procesos: {format_number(max_cpu, "%")}
 
 ## Revisión manual
 - Duración revisada: PENDIENTE DE PRUEBA LOCAL
