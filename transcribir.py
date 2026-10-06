@@ -265,7 +265,11 @@ class VadDeduplicator:
         overlap = 0
         max_n = min(len(previous), len(current_words))
         for n in range(max_n, 2, -1):
-            if previous[-n:] == current_words[:n]:
+            target = current_words[:n]
+            if any(
+                previous[index:index + n] == target
+                for index in range(len(previous) - n + 1)
+            ):
                 overlap = n
                 break
 
