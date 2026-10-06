@@ -275,6 +275,50 @@ class CommittedSegment:
     text: str
 
 
+class VadDeduplicator:
+    """Legacy text reconciler kept for unit coverage and fine boundary cleanup."""
+
+    def __init__(self, history_words: int = 180) -> None:
+        self.committed_words: list[str] = []
+        self.committed_text: list[str] = []
+        self.history_words = history_words
+
+    @staticmethod
+    def _is_pathological_repetition(text: str) -> bool:
+        normalized = normalized_words(text)
+        return len(normalized) >= 4 and len(set(normalized)) == 1
+
+    def emit_new(self, current_window: str) -> str:
+        current_window = clean_text(current_window)
+        if not current_window or self._is_pathological_repetition(current_window):
+            return ""
+
+        current_words = normalized_words(current_window)
+        if not current_words:
+            return ""
+
+        previous = self.committed_words[-self.history_words:]
+        overlap = 0
+        max_n = min(len(previous), len(current_words))
+        for n in range(max_n, 7, -1):
+            target = current_words[:n]
+            if any(
+                previous[index:index + n] == target
+                for index in range(len(previous) - n + 1)
+            ):
+                overlap = n
+                break
+
+        new_text = drop_leading_words(current_window, overlap) if overlap else current_window
+        new_text = clean_text(new_text)
+        if new_text:
+            self.committed_words.extend(normalized_words(new_text))
+            self.committed_text.append(new_text)
+            if len(self.committed_words) > self.history_words * 2:
+                self.committed_words = self.committed_words[-self.history_words * 2:]
+        return new_text
+
+
 class VadTemporalReconciler:
     """Commit VAD segments by audio time; keep the newest edge provisional.
 
