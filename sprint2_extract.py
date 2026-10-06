@@ -193,6 +193,46 @@ def write_candidates(
     return len(rows)
 
 
+
+def summarize_candidates(rows: list[dict]) -> dict:
+    """Return deterministic offline diagnostics for every candidate gap."""
+    from statistics import median
+
+    by_gap: dict[float, list[dict]] = {}
+    for row in rows:
+        by_gap.setdefault(float(row["gap_s"]), []).append(row)
+
+    report: dict[str, object] = {"gaps": {}}
+    for gap, gap_rows in sorted(by_gap.items()):
+        durations = [
+            (float(r["t1_ms"]) - float(r["t0_ms"])) / 1000.0
+            for r in gap_rows
+        ]
+        questions_r1 = sum(r["r1"] == "1" for r in gap_rows)
+        questions_r2 = sum(r["r2"] == "1" for r in gap_rows)
+        report["gaps"][str(gap)] = {
+            "utterances": len(gap_rows),
+            "duration_s": {
+                "min": min(durations) if durations else 0.0,
+                "median": median(durations) if durations else 0.0,
+                "max": max(durations) if durations else 0.0,
+            },
+            "r1_count": questions_r1,
+            "r2_count": questions_r2,
+            "question_count_or": sum(
+                r["heuristic_question"] == "1" for r in gap_rows
+            ),
+            "long_utterances_ge_30s": sum(d >= 30.0 for d in durations),
+        }
+    return report
+
+
+def load_candidate_rows(path: Path) -> list[dict]:
+    import csv
+
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle))
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Prepare Sprint 2 offline candidates.")
     parser.add_argument("--sessions-root", type=Path, default=Path("sessions"))
@@ -210,6 +250,7 @@ def main() -> int:
 
     inventory = []
     total_rows = 0
+    all_rows: list[dict] = []
 
     for name in session_names:
         session_dir = args.sessions_root / name
@@ -232,8 +273,9 @@ def main() -> int:
         info["status"] = "OK_COMMITTED_REPLAY" if segments else "NO_COMMITTED_SEGMENTS"
 
         if segments:
-            total_rows += write_candidates(
-                args.output.with_name(f"{args.output.stem}_{name}{args.output.suffix}"),
+            candidate_path = args.output.with_name(f"{args.output.stem}_{name}{args.output.suffix}")
+            rows_written = write_candidates(
+                candidate_path,
                 name,
                 segments,
             )
