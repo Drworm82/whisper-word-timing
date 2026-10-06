@@ -34,7 +34,7 @@ Desde la copia local:
 
 ```powershell
 git fetch origin
-git checkout sprint-1
+git checkout fix/sprint1-timestamp-integrity
 git pull
 ```
 
@@ -65,7 +65,8 @@ Ejemplo PowerShell:
 python .\run_sprint1.py `
   --whisper-stream "C:\RUTA\whisper-stream.exe" `
   --model "C:\RUTA\ggml-large-v3-turbo.bin" `
-  --capture-device 2
+  --capture-device 2 `
+  --vad
 ```
 
 Mantener la sesión durante **al menos 30 minutos** con audio real de clase o una grabación reproducida mediante el flujo correspondiente.
