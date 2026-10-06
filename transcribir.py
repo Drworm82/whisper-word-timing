@@ -266,56 +266,83 @@ def longest_prefix_overlap(previous: str, current: str, minimum_words: int = 3) 
     return 0
 
 
-class VadDeduplicator:
-    """Reconcile successive VAD hypotheses against a committed transcript suffix."""
+@dataclass(frozen=True)
+class CommittedSegment:
+    """A segment that has been accepted into the stable transcript."""
 
-    def __init__(self, history_words: int = 180) -> None:
-        self.committed_words: list[str] = []
-        self.committed_text: list[str] = []
-        self.history_words = history_words
+    t0_ms: float
+    t1_ms: float
+    text: str
 
-    @staticmethod
-    def _is_pathological_repetition(text: str) -> bool:
-        normalized = normalized_words(text)
-        return len(normalized) >= 4 and len(set(normalized)) == 1
 
-    def emit_new(self, current_window: str) -> str:
-        current_window = clean_text(current_window)
-        if not current_window:
-            return ""
+class VadTemporalReconciler:
+    """Commit VAD segments by audio time; keep the newest edge provisional.
 
-        if self._is_pathological_repetition(current_window):
-            return ""
+    A segment is eligible for commitment when it ends before the current
+    window's end minus a safety margin. The reconciler uses absolute audio
+    timestamps, so repeated independent Whisper windows do not need to be
+    consecutive.
+    """
 
-        current_words = normalized_words(current_window)
-        if not current_words:
-            return ""
+    def __init__(self, edge_margin_ms: float = 1500.0) -> None:
+        self.edge_margin_ms = edge_margin_ms
+        self.committed: list[CommittedSegment] = []
+        self.partial: list[VadSegment] = []
+        self.committed_horizon_ms = -1.0
 
-        previous = self.committed_words[-self.history_words:]
-        overlap = 0
-        max_n = min(len(previous), len(current_words))
-        for n in range(max_n, 7, -1):
-            target = current_words[:n]
-            if any(
-                previous[index:index + n] == target
-                for index in range(len(previous) - n + 1)
-            ):
-                overlap = n
-                break
+    @property
+    def committed_text(self) -> str:
+        return " ".join(segment.text for segment in self.committed).strip()
 
-        new_text = (
-            drop_leading_words(current_window, overlap)
-            if overlap
-            else current_window
-        )
-        new_text = clean_text(new_text)
-        if new_text:
-            self.committed_words.extend(normalized_words(new_text))
-            self.committed_text.append(new_text)
-            if len(self.committed_words) > self.history_words * 2:
-                self.committed_words = self.committed_words[-self.history_words * 2:]
-        return new_text
+    def _already_committed(self, segment: VadSegment) -> bool:
+        return segment.absolute_t1_ms <= self.committed_horizon_ms
 
+    def process_window(
+        self,
+        segments: list[VadSegment],
+        window_t1_ms: float,
+    ) -> tuple[list[CommittedSegment], list[VadSegment]]:
+        if not segments:
+            return [], self.partial
+
+        ordered = sorted(segments, key=lambda item: (item.absolute_t0_ms, item.absolute_t1_ms))
+        cutoff_ms = window_t1_ms - self.edge_margin_ms
+        candidates = [
+            segment
+            for segment in ordered
+            if not self._already_committed(segment)
+        ]
+
+        newly_committed: list[CommittedSegment] = []
+        partial: list[VadSegment] = []
+
+        for segment in candidates:
+            if segment.absolute_t1_ms <= cutoff_ms:
+                committed = CommittedSegment(
+                    t0_ms=segment.absolute_t0_ms,
+                    t1_ms=segment.absolute_t1_ms,
+                    text=segment.text,
+                )
+                self.committed.append(committed)
+                newly_committed.append(committed)
+                self.committed_horizon_ms = max(
+                    self.committed_horizon_ms, committed.t1_ms
+                )
+            else:
+                partial.append(segment)
+
+        self.partial = partial
+
+        if newly_committed:
+            self.committed.sort(key=lambda item: (item.t0_ms, item.t1_ms))
+            # Keep the horizon monotonic; future windows cannot re-emit audio
+            # already committed even if their own t0/t1 are non-consecutive.
+            self.committed_horizon_ms = max(
+                self.committed_horizon_ms,
+                max(segment.t1_ms for segment in self.committed),
+            )
+
+        return newly_committed, partial
 
 def run_vad_stream(
     exe: Path,
@@ -347,7 +374,7 @@ def run_vad_stream(
         cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0
     )
 
-    deduplicator = VadDeduplicator()
+    reconciler = VadTemporalReconciler(edge_margin_ms=1500.0)
     in_transcription = False
     transcription_number = 0
     transcription_lines: list[str] = []
@@ -379,17 +406,29 @@ def run_vad_stream(
                 if in_transcription and VAD_END_RE.match(cleaned):
                     in_transcription = False
                     window = clean_text(" ".join(transcription_lines))
-                    new_text = deduplicator.emit_new(window)
+                    newly_committed, partial = reconciler.process_window(
+                        transcription_segments,
+                        transcription_t1_ms or 0.0,
+                    )
+                    new_text = " ".join(segment.text for segment in newly_committed).strip()
                     debug.write(
                         f"VAD_TRANSCRIPTION {transcription_number}: "
                         f"t0_ms={transcription_t0_ms} t1_ms={transcription_t1_ms} "
-                        f"window_chars={len(window)} new_chars={len(new_text)}: {new_text}\n"
+                        f"window_chars={len(window)} committed_chars={len(new_text)} "
+                        f"partial_segments={len(partial)} "
+                        f"committed_horizon_ms={reconciler.committed_horizon_ms}: {new_text}\n"
                     )
                     for segment_index, segment in enumerate(transcription_segments):
                         debug.write(
                             f"VAD_SEGMENT {transcription_number}.{segment_index}: "
                             f"rel_t0_ms={segment.relative_t0_ms:.1f} "
                             f"rel_t1_ms={segment.relative_t1_ms:.1f} "
+                            f"abs_t0_ms={segment.absolute_t0_ms:.1f} "
+                            f"abs_t1_ms={segment.absolute_t1_ms:.1f}: {segment.text}\n"
+                        )
+                    for segment_index, segment in enumerate(partial):
+                        debug.write(
+                            f"VAD_PARTIAL {transcription_number}.{segment_index}: "
                             f"abs_t0_ms={segment.absolute_t0_ms:.1f} "
                             f"abs_t1_ms={segment.absolute_t1_ms:.1f}: {segment.text}\n"
                         )
