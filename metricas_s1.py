@@ -100,6 +100,12 @@ def format_seconds(value: float | None) -> str:
     return f"{value:.3f} s"
 
 
+def format_number(value: float | None, unit: str) -> str:
+    if value is None:
+        return "PENDIENTE DE PRUEBA LOCAL"
+    return f"{value:.2f} {unit}"
+
+
 def timestamp_rows(rows: list[tuple[datetime | None, str]]) -> list[tuple[datetime, str]]:
     return [(timestamp, text) for timestamp, text in rows if timestamp is not None]
 
@@ -170,9 +176,9 @@ def main() -> int:
 - Observaciones: PENDIENTE DE REVISIÓN MANUAL
 
 ## Recursos
-- VRAM máxima dedicada reportada: {format_seconds(max_gpu) if max_gpu is not None else "PENDIENTE DE PRUEBA LOCAL"}
+- VRAM máxima dedicada reportada: {format_number(max_gpu, "MB")}
 - Muestras de recursos: {resource_samples}
-- CPU máxima: {format_seconds(max_cpu) if max_cpu is not None else "PENDIENTE DE PRUEBA LOCAL"}
+- CPU máxima del proceso: {format_number(max_cpu, "%")}
 
 ## Revisión manual
 - Duración revisada: PENDIENTE DE PRUEBA LOCAL
