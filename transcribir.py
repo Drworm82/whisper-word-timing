@@ -369,11 +369,12 @@ class VadTemporalReconciler:
     def _merge_pending(
         self,
         new_segments: list[VadSegment],
-    ) -> None:
+    ) -> set[int]:
         # Start from the previous provisional timeline. New windows revise
         # only the audio they actually cover; uncovered provisional prefixes
         # remain pending instead of disappearing.
         kept = list(self.pending)
+        protected: set[int] = set()
 
         for new in new_segments:
             if self._already_committed(new):
@@ -398,7 +399,9 @@ class VadTemporalReconciler:
             if overlaps and not replaceable:
                 # The new window starts inside an existing provisional
                 # segment. Keep the older segment intact so its uncovered
-                # prefix cannot disappear.
+                # prefix cannot disappear, and protect it from commitment
+                # during this window because the overlap is still unstable.
+                protected.update(id(old) for old in overlaps)
                 continue
 
             if not overlaps or replaceable:
@@ -408,6 +411,7 @@ class VadTemporalReconciler:
             kept,
             key=lambda item: (item.absolute_t0_ms, item.absolute_t1_ms),
         )
+        return protected
 
     def process_window(
         self,
@@ -423,12 +427,16 @@ class VadTemporalReconciler:
         )
         cutoff_ms = window_t1_ms - self.edge_margin_ms
 
-        self._merge_pending(ordered)
+        protected = self._merge_pending(ordered)
 
         newly_committed: list[CommittedSegment] = []
         remaining: list[VadSegment] = []
 
         for segment in self.pending:
+            if id(segment) in protected:
+                remaining.append(segment)
+                continue
+
             if segment.absolute_t1_ms <= self.committed_horizon_ms:
                 continue
 
