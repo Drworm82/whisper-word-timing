@@ -32,7 +32,7 @@ def _normalize_split_timestamp_lines(lines: list[str]) -> list[str]:
             following = lines[index + 1].strip()
             suffix = SPLIT_TIMESTAMP_SUFFIX_RE.fullmatch(following)
             if suffix:
-                normalized.append(f"[{current[1:]}{suffix.group("offset")}] {suffix.group("text")}".rstrip())
+                normalized.append(f"[{current[1:]}{suffix.group('offset')}] {suffix.group('text')}".rstrip())
                 index += 2
                 continue
         normalized.append(current)
