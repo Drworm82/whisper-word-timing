@@ -15,6 +15,7 @@ SPLIT_TIMESTAMP_SUFFIX_RE = re.compile(
 from datetime import datetime, timedelta
 from pathlib import Path
 from statistics import mean, median
+import csv
 
 TIMESTAMP_RE = re.compile(
     r"^\[(?P<ts>[^\]]+)\]\s*(?P<text>.*)$"
@@ -64,6 +65,35 @@ def parse_timestamped_transcript(path: Path) -> list[tuple[datetime | None, str]
     return rows
 
 
+
+def resource_metrics(session: Path) -> tuple[float | None, float | None, int]:
+    path = session / "resource_usage.csv"
+    if not path.is_file():
+        return None, None, 0
+
+    cpu_values: list[float] = []
+    gpu_values: list[float] = []
+    rows = 0
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh):
+            rows += 1
+            try:
+                if row.get("cpu_percent"):
+                    cpu_values.append(float(row["cpu_percent"]))
+            except ValueError:
+                pass
+            try:
+                if row.get("gpu_dedicated_mb"):
+                    gpu_values.append(float(row["gpu_dedicated_mb"]))
+            except ValueError:
+                pass
+
+    return (
+        max(cpu_values) if cpu_values else None,
+        max(gpu_values) if gpu_values else None,
+        rows,
+    )
+
 def format_seconds(value: float | None) -> str:
     if value is None:
         return "PENDIENTE DE PRUEBA LOCAL"
@@ -97,6 +127,7 @@ def main() -> int:
         span = timed_rows[-1][0] - timed_rows[0][0]
 
     gracias = sum(len(GRACIAS_RE.findall(text)) for _, text in rows)
+    max_cpu, max_gpu, resource_samples = resource_metrics(session)
 
     first_timestamp = timed_rows[0][0] if timed_rows else None
     last_timestamp = timed_rows[-1][0] if timed_rows else None
@@ -109,7 +140,7 @@ def main() -> int:
 ## Sesión
 - Fecha: {date_value}
 - Duración: {format_seconds(span.total_seconds() if span else None)}
-- Fuente: CABLE Output #2
+- Fuente: ver configuración de la sesión
 - Modelo: ggml-large-v3-turbo.bin
 - Configuración: --step 1000 --length 8000 --keep 1000 -nf -c 2 -l es -t 4
 - Backend: Vulkan
@@ -139,8 +170,9 @@ def main() -> int:
 - Observaciones: PENDIENTE DE REVISIÓN MANUAL
 
 ## Recursos
-- VRAM máxima: PENDIENTE DE INSTRUMENTACIÓN / PRUEBA LOCAL
-- CPU máxima: PENDIENTE DE INSTRUMENTACIÓN / PRUEBA LOCAL
+- VRAM máxima dedicada reportada: {format_seconds(max_gpu) if max_gpu is not None else "PENDIENTE DE PRUEBA LOCAL"}
+- Muestras de recursos: {resource_samples}
+- CPU máxima: {format_seconds(max_cpu) if max_cpu is not None else "PENDIENTE DE PRUEBA LOCAL"}
 
 ## Revisión manual
 - Duración revisada: PENDIENTE DE PRUEBA LOCAL
