@@ -28,3 +28,38 @@ def test_live_debug_replay(tmp_path):
     assert segments[0].t0_ms == 0
     assert segments[0].t1_ms == 6000
     assert segments[0].text == 'Hola mundo.'
+
+
+def test_stabilize_committed_segments_removes_repeated_boundary():
+    from sprint2 import TranscriptSegment
+    from sprint2_extract import stabilize_committed_segments
+
+    segments = [
+        TranscriptSegment("s1", 0, 2000, "Muy buenas tardes."),
+        TranscriptSegment("s1", 2000, 4000, "Muy buenas tardes. Muy buenas tardes."),
+        TranscriptSegment("s1", 4000, 6000, "¿Por qué es tan complejo gobernar?"),
+    ]
+
+    stable = stabilize_committed_segments(segments)
+
+    assert [s.text for s in stable] == [
+        "Muy buenas tardes.",
+        "Muy buenas tardes.",
+        "¿Por qué es tan complejo gobernar?",
+    ]
+
+
+def test_stabilize_committed_segments_drops_pathological_repetition():
+    from sprint2 import TranscriptSegment
+    from sprint2_extract import stabilize_committed_segments
+
+    segments = [
+        TranscriptSegment(
+            "s1",
+            0,
+            2000,
+            "Gracias. Gracias. Gracias. Gracias. Gracias. Gracias.",
+        ),
+    ]
+
+    assert stabilize_committed_segments(segments) == []
