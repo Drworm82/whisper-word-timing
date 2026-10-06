@@ -1,36 +1,50 @@
 #!/usr/bin/env python3
-"""Calculate the automatic Sprint 1 metrics from transcript_live.txt."""
+"""Calculate automatic Sprint 1 metrics from transcript_live.txt."""
 
 from __future__ import annotations
 
 import argparse
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from statistics import mean, median
 
-
-LINE_RE = re.compile(
-    r"^\[(?P<ts>[^\]]+)\]\s+(?P<text>.*)$"
+TIMESTAMP_RE = re.compile(
+    r"^\[(?P<ts>[^\]]+)\]\s*(?P<text>.*)$"
 )
+GRACIAS_RE = re.compile(r"\bgracias\b", re.IGNORECASE)
 
 
-def parse_transcript(path: Path):
-    rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        match = LINE_RE.match(line)
-        if not match:
+def parse_timestamped_transcript(path: Path) -> list[tuple[datetime | None, str]]:
+    """Parse non-empty transcript lines, accepting optional ISO-8601 timestamps."""
+    rows: list[tuple[datetime | None, str]] = []
+
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
             continue
-        try:
+
+        match = TIMESTAMP_RE.match(line)
+        if match:
             timestamp = datetime.fromisoformat(match.group("ts"))
-        except ValueError:
-            continue
-        rows.append((timestamp, match.group("text").strip()))
+            text = match.group("text").strip()
+        else:
+            timestamp = None
+            text = line
+
+        rows.append((timestamp, text))
+
     return rows
 
 
-def fmt_seconds(value):
-    return "PENDIENTE DE PRUEBA LOCAL" if value is None else f"{value:.3f} s"
+def format_seconds(value: float | None) -> str:
+    if value is None:
+        return "PENDIENTE DE PRUEBA LOCAL"
+    return f"{value:.3f} s"
+
+
+def timestamp_rows(rows: list[tuple[datetime | None, str]]) -> list[tuple[datetime, str]]:
+    return [(timestamp, text) for timestamp, text in rows if timestamp is not None]
 
 
 def main() -> int:
@@ -43,27 +57,31 @@ def main() -> int:
     if not transcript.is_file():
         raise SystemExit(f"No existe: {transcript}")
 
-    rows = parse_transcript(transcript)
+    rows = parse_timestamped_transcript(transcript)
+    timed_rows = timestamp_rows(rows)
+
     intervals = [
-        (rows[i][0] - rows[i - 1][0]).total_seconds()
-        for i in range(1, len(rows))
+        (timed_rows[i][0] - timed_rows[i - 1][0]).total_seconds()
+        for i in range(1, len(timed_rows))
     ]
 
-    span = None
-    if len(rows) >= 2:
-        span = (rows[-1][0] - rows[0][0]).total_seconds()
+    span: timedelta | None = None
+    if len(timed_rows) >= 2:
+        span = timed_rows[-1][0] - timed_rows[0][0]
 
-    gracias = sum(
-        1 for _, text in rows if re.search(r"\bgracias\b", text, re.IGNORECASE)
-    )
+    gracias = sum(len(GRACIAS_RE.findall(text)) for _, text in rows)
 
-    date_value = rows[0][0].date().isoformat() if rows else ""
+    first_timestamp = timed_rows[0][0] if timed_rows else None
+    last_timestamp = timed_rows[-1][0] if timed_rows else None
+    timestamp_count = len(timed_rows)
+
+    date_value = first_timestamp.isoformat() if first_timestamp else ""
 
     content = f"""# Sprint 1 — Métricas
 
 ## Sesión
 - Fecha: {date_value}
-- Duración: PENDIENTE DE PRUEBA LOCAL
+- Duración: {format_seconds(span.total_seconds() if span else None)}
 - Fuente: CABLE Output #2
 - Modelo: ggml-large-v3-turbo.bin
 - Configuración: --step 1000 --length 8000 --keep 1000 -nf -c 2 -l es -t 4
@@ -73,24 +91,29 @@ def main() -> int:
 - Crashes: PENDIENTE DE PRUEBA LOCAL
 - Reinicios manuales: PENDIENTE DE PRUEBA LOCAL
 - Número de bloques: {len(rows)}
-- Intervalo medio: {fmt_seconds(mean(intervals) if intervals else None)}
-- Intervalo máximo: {fmt_seconds(max(intervals) if intervals else None)}
-- Span entre primer y último bloque: {fmt_seconds(span)}
+- Bloques con timestamp ISO-8601: {timestamp_count}
+- Intervalos medibles: {len(intervals)}
+- Intervalo medio: {format_seconds(mean(intervals) if intervals else None)}
+- Intervalo máximo: {format_seconds(max(intervals) if intervals else None)}
+- Span entre primer y último bloque con timestamp: {format_seconds(span.total_seconds() if span else None)}
+- Primer timestamp disponible: {first_timestamp.isoformat() if first_timestamp else "PENDIENTE"}
+- Último timestamp disponible: {last_timestamp.isoformat() if last_timestamp else "PENDIENTE"}
 
 ## Latencia boca → log
 - Método: 5 frases de referencia con tiempo conocido
 - Referencias utilizadas: PENDIENTE DE PRUEBA LOCAL
 - Mediana: PENDIENTE DE PRUEBA LOCAL
 - Peor caso: PENDIENTE DE PRUEBA LOCAL
+- Nota: los timestamps existentes representan llegada al pipeline/log, no el instante de habla.
 
 ## Cascadas / repeticiones
-- Sin filtro: PENDIENTE DE PRUEBA LOCAL
-- Con filtro: {gracias} ocurrencias de "gracias" detectadas automáticamente
+- Sin filtro: PENDIENTE DE REVISIÓN MANUAL
+- Con filtro: {gracias} ocurrencias de "gracias" detectadas en los bloques parseados (case-insensitive)
 - Observaciones: PENDIENTE DE REVISIÓN MANUAL
 
 ## Recursos
-- VRAM máxima: PENDIENTE DE PRUEBA LOCAL
-- CPU máxima: PENDIENTE DE PRUEBA LOCAL
+- VRAM máxima: PENDIENTE DE INSTRUMENTACIÓN / PRUEBA LOCAL
+- CPU máxima: PENDIENTE DE INSTRUMENTACIÓN / PRUEBA LOCAL
 
 ## Revisión manual
 - Duración revisada: PENDIENTE DE PRUEBA LOCAL
@@ -102,9 +125,12 @@ def main() -> int:
 - PENDIENTE DE VALIDACIÓN LOCAL
 
 ## Observaciones
-- El timestamp del transcript representa llegada al pipeline/log, no momento de habla.
-- El span calculado usa el primer y último bloque recibido; no sustituye la duración real de la sesión.
+- El parser acepta líneas con timestamp ISO-8601 opcional; el transcript real puede contener una mezcla de líneas timestamped y no timestamped.
+- Los intervalos y el span sólo se calculan entre timestamps realmente presentes. No se infieren timestamps para líneas que no los contienen.
+- El conteo de bloques usa las líneas no vacías del transcript tal como fueron almacenadas; no fabrica delimitadores.
+- El texto se lee como UTF-8. Si PowerShell muestra "Ã³" u otros mojibake, ese efecto debe comprobarse fuera del parser antes de modificar los datos.
 """
+
     output = session / "s1_metricas.md"
     output.write_text(content, encoding="utf-8")
     print(output)
