@@ -92,7 +92,7 @@ def _clean(text: str) -> str:
 
 def _normalize(text: str) -> str:
     text = _clean(text).casefold()
-    text = re.sub(r"[¿?¡!.,;:()\\[\\]{}«»“”\\\"'…/\\\\]+", " ", text)
+    text = re.sub(r"[^\\w\\s]", " ", text, flags=re.UNICODE)
     text = unicodedata.normalize("NFD", text)
     text = "".join(ch for ch in text if unicodedata.category(ch) != "Mn")
     return " ".join(text.split())
