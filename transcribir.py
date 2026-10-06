@@ -1,1 +1,415 @@
 #!/usr/bin/env python3
+"""Near-real-time wrapper for official whisper-stream with boundary reconciliation."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+PROMPT_RE = re.compile(r"^\s*\[Start speaking\]\s*$", re.I)
+SENTENCE_RE = re.compile(r"""(.+?[.!?]+(?:[»”"']+)?)(?=\s+|$)""", re.UNICODE)
+
+BAD_PHRASES = (
+    "subtítulos por la comunidad de amara.org",
+    "gracias por ver",
+    "suscríbete",
+)
+
+
+def configure_utf8_stdout() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
+def clean_ansi(text: str) -> str:
+    return ANSI_RE.sub("", text)
+
+
+def clean_text(text: str) -> str:
+    return " ".join(clean_ansi(text).replace("\x00", "").split()).strip()
+
+
+def is_bad_hallucination(text: str) -> bool:
+    low = text.casefold()
+    if any(phrase in low for phrase in BAD_PHRASES):
+        return True
+
+    ws = words(text)
+    if len(ws) >= 6:
+        norm = [norm_word(w) for w in ws]
+        counts = {}
+        for w in norm:
+            counts[w] = counts.get(w, 0) + 1
+        most_common = max(counts.values())
+        # Reject pathological single-word loops such as "Gracias." repeated
+        # many times, while preserving ordinary repeated words in speech.
+        if most_common >= 6 and most_common / len(norm) >= 0.6:
+            return True
+
+    # Reject repeated multi-word loops such as:
+    # "de la doctora de la doctora de la doctora".
+    # Requiring three repetitions keeps ordinary phrases from being discarded.
+    if len(ws) >= 9:
+        norm = [norm_word(w) for w in ws]
+        for n in (2, 3):
+            if len(norm) >= n * 3:
+                for i in range(0, len(norm) - n * 3 + 1):
+                    phrase = norm[i:i + n]
+                    if (
+                        phrase
+                        and norm[i + n:i + 2 * n] == phrase
+                        and norm[i + 2 * n:i + 3 * n] == phrase
+                    ):
+                        return True
+
+    return False
+
+
+def split_sentences(text: str) -> list[str]:
+    text = clean_text(text)
+    if not text:
+        return []
+    out: list[str] = []
+    pos = 0
+    for match in SENTENCE_RE.finditer(text):
+        sentence = match.group(1).strip()
+        if sentence:
+            out.append(sentence)
+        pos = match.end()
+    tail = text[pos:].strip()
+    if tail:
+        out.append(tail)
+    return out
+
+
+def words(text: str) -> list[str]:
+    return re.findall(r"[\wÁÉÍÓÚÜÑáéíóúüñ]+", clean_text(text), re.UNICODE)
+
+
+def norm_word(word: str) -> str:
+    return re.sub(r"[^\wáéíóúüñ]", "", word.casefold(), flags=re.UNICODE)
+
+
+def reconcile_boundary(previous: str, current: str) -> tuple[str, str]:
+    """Reconcile only the boundary between two closed hypotheses.
+
+    The interior of both hypotheses is left untouched. Returns the previous
+    block and the cleaned current block.
+    """
+    prev_words = words(previous)
+    curr_words = words(current)
+    if not prev_words or not curr_words:
+        return previous, current
+
+    prev_norm = [norm_word(w) for w in prev_words]
+    curr_norm = [norm_word(w) for w in curr_words]
+
+    # Rule 1: strict prefix fragment at the end of the previous block:
+    # "quinta generación se" -> next block starts "sean".
+    if prev_words:
+        tail = prev_norm[-1]
+        first = curr_norm[0]
+        if (
+            len(tail) >= 2
+            and len(first) > len(tail)
+            and first.startswith(tail)
+        ):
+            previous = re.sub(
+                rf"\s+{re.escape(prev_words[-1])}(?=[.!?,;:]?\s*$)",
+                "",
+                previous,
+            ).rstrip()
+            prev_words = words(previous)
+            prev_norm = [norm_word(w) for w in prev_words]
+
+    # Rule 2: exact overlap of 1-3 words at the boundary. We require at
+    # least two words unless the first current word is itself a strict prefix
+    # case handled above.
+    max_overlap = min(3, len(prev_norm), len(curr_norm))
+    overlap = 0
+    for n in range(max_overlap, 0, -1):
+        if prev_norm[-n:] == curr_norm[:n]:
+            if n == 1 and len(curr_norm[0]) < 5:
+                continue
+            overlap = n
+            break
+    if overlap:
+        curr_words = curr_words[overlap:]
+        current = " ".join(curr_words).strip()
+        curr_norm = [norm_word(w) for w in curr_words]
+
+    # Rule 3: if the previous block ends with a word that reappears very
+    # early in the next block, remove the repeated prefix from the current
+    # block. This handles the common sliding-window pattern:
+    # "México" -> "de México a través...".
+    if prev_norm:
+        tail = prev_norm[-1]
+        search_limit = min(3, len(curr_norm))
+        repeated_at = next(
+            (i for i in range(search_limit) if curr_norm[i] == tail),
+            None,
+        )
+        if repeated_at is not None and repeated_at > 0:
+            current = " ".join(curr_words[repeated_at + 1:]).strip()
+            curr_words = words(current)
+            curr_norm = [norm_word(w) for w in curr_words]
+
+    # Rule 4: if the next block begins with a phrase that appears inside
+    # the previous block's final ~6 words, the previous tail is unstable.
+    # Cut the previous block at that repeated phrase and remove that repeated
+    # phrase from the current block. This keeps the interior of both blocks
+    # intact and lets the next block contribute only the new continuation.
+    curr_words = words(current)
+    if len(curr_words) >= 2:
+        curr_norm = [norm_word(w) for w in curr_words]
+        prefix_len = min(3, len(curr_norm))
+        search_start = max(0, len(prev_norm) - 6)
+        found = False
+
+        for n in range(prefix_len, 1, -1):
+            target = curr_norm[:n]
+
+            # If the next block repeats the beginning of the previous block,
+            # keep the previous block intact and remove only the repeated
+            # prefix from the current block.
+            if prev_norm[:n] == target and len(prev_norm) > n:
+                current = " ".join(curr_words[n:]).strip()
+                found = True
+                break
+
+            for i in range(search_start, len(prev_norm) - n + 1):
+                if i > 0 and prev_norm[i:i + n] == target and i + n < len(prev_norm):
+                    previous = " ".join(prev_words[:i]).strip()
+                    current = " ".join(curr_words[n:]).strip()
+                    found = True
+                    break
+            if found:
+                break
+
+    return previous, current
+
+
+def write_block(text: str, transcript_path: Path | None) -> None:
+    text = clean_text(text)
+    if not text or is_bad_hallucination(text):
+        return
+    if transcript_path is not None:
+        with transcript_path.open("a", encoding="utf-8", newline="") as out:
+            out.write(text + "\n")
+    print(text, flush=True)
+
+
+def selftest() -> None:
+    configure_utf8_stdout()
+
+    p, c = reconcile_boundary(
+        "quinta generación se",
+        "sean todas y todos ustedes bienvenidos",
+    )
+    assert p == "quinta generación"
+    assert c == "sean todas y todos ustedes bienvenidos"
+
+    p, c = reconcile_boundary(
+        "del programa del programa",
+        "del programa universitario de gobierno",
+    )
+    assert p == "del programa del programa"
+    assert c == "universitario de gobierno"
+
+    p, c = reconcile_boundary(
+        "Nos honra contar con la presencia",
+        "presencia de personalidades destacadas",
+    )
+    assert p == "Nos honra contar con la presencia"
+    assert c == "de personalidades destacadas"
+
+    p, c = reconcile_boundary(
+        "módulos del diplomado",
+        "diplomado. Damos inicio a este acto",
+    )
+    assert p == "módulos del diplomado"
+    assert c == "Damos inicio a este acto"
+
+    assert is_bad_hallucination(
+        "Gracias. Gracias. Gracias. Gracias. Gracias. Gracias. Gracias. Gracias."
+    )
+    assert is_bad_hallucination(
+        "honor a la doctora de la doctora de la doctora de la doctora de la doctora"
+    )
+    assert not is_bad_hallucination(
+        "Gracias, gracias por acompañarnos y gracias por estar aquí."
+    )
+
+    p, c = reconcile_boundary(
+        "México",
+        "de México a través del programa universitario",
+    )
+    assert p == "México"
+    assert c == "a través del programa universitario"
+
+    p, c = reconcile_boundary(
+        "Presiden este acto",
+        "Presiden este acto la maestra Lorena Rodríguez León",
+    )
+    assert p == "Presiden este acto"
+    assert c == "la maestra Lorena Rodríguez León"
+
+    p, c = reconcile_boundary(
+        "la presencia de la Universidad de México",
+        "la presencia de personalidades destacadas",
+    )
+    assert p == "la presencia de la Universidad de México"
+    assert c == "personalidades destacadas"
+
+    p, c = reconcile_boundary(
+        "la maestra Lina",
+        "la maestra Nora del Consuelo Goris Mayans",
+    )
+    assert p == "la maestra Lina"
+    assert c == "Nora del Consuelo Goris Mayans"
+
+    print("SELFTEST OK")
+
+
+def run_stream(exe: Path, model: Path, capture_device: int, output_dir: Path, write_transcript: bool = True) -> int:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    configure_utf8_stdout()
+
+    raw_path = output_dir / "raw_stdout.log"
+    transcript_path = output_dir / "transcript_live.txt"
+    debug_path = output_dir / "live_debug.log"
+    transcript_path.write_text("", encoding="utf-8")
+    debug_path.write_text("", encoding="utf-8")
+
+    cmd = [
+        str(exe), "-m", str(model), "-l", "es", "-c", str(capture_device),
+        "-t", "4", "--step", "1000", "--length", "8000", "--keep", "1000",
+        "-nf",
+    ]
+    print("Comando:", " ".join(cmd), flush=True)
+
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0
+    )
+    buffer = b""
+    started = False
+    previous_block = ""
+    previous_hypothesis_time = None
+    hypothesis_number = 0
+
+    try:
+        assert proc.stdout is not None
+        with (
+            raw_path.open("ab", buffering=0) as raw,
+            debug_path.open("a", encoding="utf-8", buffering=1) as debug,
+        ):
+            while True:
+                chunk = proc.stdout.read(4096)
+                if not chunk:
+                    break
+                raw.write(chunk)
+                buffer += chunk
+
+                while b"\n" in buffer:
+                    raw_line, buffer = buffer.split(b"\n", 1)
+                    decoded = raw_line.decode("utf-8", errors="replace")
+                    decoded = clean_ansi(decoded).rstrip("\r")
+
+                    if not started:
+                        if PROMPT_RE.match(clean_text(decoded)):
+                            started = True
+                        continue
+
+                    hypothesis = clean_text(decoded.split("\r")[-1])
+                    if not hypothesis:
+                        continue
+
+                    now_mono = time.monotonic()
+                    hypothesis_number += 1
+                    if previous_hypothesis_time is None:
+                        interval_ms = None
+                    else:
+                        interval_ms = (now_mono - previous_hypothesis_time) * 1000.0
+                    previous_hypothesis_time = now_mono
+                    if interval_ms is None:
+                        debug.write(f"HYPOTHESIS {hypothesis_number}: interval_ms=NA: {hypothesis}\n")
+                    else:
+                        debug.write(f"HYPOTHESIS {hypothesis_number}: interval_ms={interval_ms:.1f}: {hypothesis}\n")
+                    debug.flush()
+
+                    # Each newline from whisper-stream closes a block.
+                    # Reconcile only with the immediately preceding block.
+                    if previous_block:
+                        previous_block, hypothesis = reconcile_boundary(
+                            previous_block, hypothesis
+                        )
+                        # If the previous block changed, rewrite the last line
+                        # rather than emitting a second conflicting line.
+                        lines = transcript_path.read_text(
+                            encoding="utf-8"
+                        ).splitlines()
+                        if lines:
+                            lines[-1] = previous_block
+                            transcript_path.write_text(
+                                "\n".join(lines) + "\n", encoding="utf-8"
+                            )
+
+                    if hypothesis:
+                        write_block(hypothesis, transcript_path if write_transcript else None)
+                        previous_block = hypothesis
+
+            if buffer and started:
+                decoded = clean_ansi(buffer.decode("utf-8", errors="replace"))
+                hypothesis = clean_text(decoded.split("\r")[-1])
+                if hypothesis:
+                    debug.write(f"PROVISIONAL: {hypothesis}\n")
+                    print(hypothesis, flush=True)
+
+    except KeyboardInterrupt:
+        print("\nInterrumpido.", flush=True)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    return proc.returncode or 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        description="Near-real-time Spanish transcription wrapper with boundary reconciliation."
+    )
+    ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--whisper-stream", type=Path)
+    ap.add_argument("--model", type=Path)
+    ap.add_argument("--capture-device", type=int, default=2)
+    ap.add_argument("--output-dir", type=Path, default=Path("salida"))
+    ap.add_argument("--no-transcript", action="store_true", help="Do not write transcript_live.txt; keep transcript ownership with the caller.")
+    args = ap.parse_args()
+
+    if args.selftest:
+        selftest()
+        return 0
+    if not args.whisper_stream or not args.model:
+        ap.error("indica --whisper-stream y --model, o usa --selftest")
+    if not args.whisper_stream.exists():
+        raise SystemExit(f"No existe whisper-stream: {args.whisper_stream}")
+    if not args.model.exists():
+        raise SystemExit(f"No existe el modelo: {args.model}")
+
+    return run_stream(args.whisper_stream, args.model, args.capture_device, args.output_dir, write_transcript=not args.no_transcript)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
