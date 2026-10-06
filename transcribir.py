@@ -211,11 +211,15 @@ def drop_leading_words(text: str, count: int) -> str:
     """Remove a word prefix while preserving punctuation in the remainder."""
     if count <= 0:
         return text.strip()
-    pattern = re.compile(r"\b[\wÁÉÍÓÚÜÑáéíóúüñ]+\b(?:\s+|$)", re.UNICODE)
-    matches = list(pattern.finditer(text))
+
+    word_pattern = re.compile(r"\\b[\\wÁÉÍÓÚÜÑáéíóúüñ]+\\b", re.UNICODE)
+    matches = list(word_pattern.finditer(text))
     if count >= len(matches):
         return ""
-    return text[matches[count - 1].end():].strip()
+
+    remainder = text[matches[count - 1].end():]
+    # Boundary punctuation belongs to the repeated hypothesis; discard it.
+    return re.sub(r"^[\\s,;:]+", "", remainder).strip()
 
 
 def longest_prefix_overlap(previous: str, current: str, minimum_words: int = 3) -> int:
