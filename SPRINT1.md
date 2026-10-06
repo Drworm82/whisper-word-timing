@@ -107,6 +107,40 @@ s1_metricas.md
 
 Los campos que requieren observación física o juicio humano permanecen como `PENDIENTE DE PRUEBA LOCAL`.
 
+El runner también genera `session_meta.json` y `resource_usage.csv`. El segundo contiene muestras instrumentales de CPU, memoria del proceso y memoria dedicada de GPU cuando Windows expone el contador correspondiente.
+
+## Sesión de cierre para validación
+
+Para cerrar Sprint 1 correctamente, ejecutar una sesión de aproximadamente 30 minutos con la fuente realmente validada en la máquina.
+
+En la máquina utilizada durante esta validación, el micrófono físico confirmado fue:
+
+```
+#5 Micrófono (Logi USB Headset)
+```
+
+No asumir que CABLE Output #2 representa el micrófono físico.
+
+Durante la sesión, dejar que el runner genere `resource_usage.csv`.
+
+### Referencias de latencia
+
+En una segunda consola, mientras la sesión continúa:
+
+```powershell
+python .\marcar_latencia_s1.py
+```
+
+Para cada una de las cinco referencias, presionar ENTER e inmediatamente pronunciar una frase inequívoca. Esperar a que aparezca la frase antes de realizar la siguiente referencia.
+
+El archivo generado será:
+
+```
+latency_markers.csv
+```
+
+Estas referencias son estimaciones de `t_hablado` y deben documentarse como tales. No son onset acústico exacto.
+
 ## Revisión manual de aproximadamente 5 minutos
 
 Abrir `transcript_live.txt` y revisar aproximadamente cinco minutos consecutivos.
@@ -158,9 +192,20 @@ Si se necesita una comparación contra una ejecución sin filtro, debe realizars
 
 ## Criterio de validación
 
-La implementación del Worker queda preparada cuando existen el runner, la documentación y la plantilla/métrica automática.
+La implementación funcional no equivale al cierre del Sprint.
 
-Sprint 1 **no se considera validado** hasta que el usuario ejecute la sesión real y entregue las evidencias.
+Sprint 1 sólo puede pasar a **FULLY VALIDATED** cuando exista evidencia de:
+
+- sesión real de ~30 minutos;
+- ausencia de crash/reinicio no explicado;
+- revisión manual de ~5 minutos;
+- CPU máxima;
+- VRAM máxima disponible;
+- cinco referencias de latencia;
+- mediana y peor caso;
+- suite automática sin regresiones.
+
+Si falta cualquiera de estos elementos, el estado permanece **FUNCTIONAL / VALIDATION PARTIAL**.
 
 ## Fuera de alcance
 
