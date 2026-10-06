@@ -212,7 +212,7 @@ def drop_leading_words(text: str, count: int) -> str:
     if count <= 0:
         return text.strip()
 
-    word_pattern = re.compile(r"\\b[\\wÁÉÍÓÚÜÑáéíóúüñ]+\\b", re.UNICODE)
+    word_pattern = re.compile(r"\b[\wÁÉÍÓÚÜÑáéíóúüñ]+\b", re.UNICODE)
     matches = list(word_pattern.finditer(text))
     if count >= len(matches):
         return ""
