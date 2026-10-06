@@ -366,26 +366,18 @@ class VadTemporalReconciler:
     def _merge_pending(
         self,
         new_segments: list[VadSegment],
-        window_t0_ms: float,
     ) -> None:
-        kept: list[VadSegment] = [
-            segment
-            for segment in self.pending
-            if segment.absolute_t1_ms <= window_t0_ms
-        ]
-
-        overlapping_old = [
-            segment
-            for segment in self.pending
-            if self._overlaps(segment, new_segments[0])
-        ] if new_segments else []
+        # Start from the previous provisional timeline. New windows revise
+        # only the audio they actually cover; uncovered provisional prefixes
+        # remain pending instead of disappearing.
+        kept = list(self.pending)
 
         for new in new_segments:
             if self._already_committed(new):
                 continue
 
             overlaps = [
-                old for old in self.pending
+                old for old in kept
                 if self._overlaps(old, new)
             ]
             replaceable = [
@@ -403,15 +395,11 @@ class VadTemporalReconciler:
             if overlaps and not replaceable:
                 # The new window starts inside an existing provisional
                 # segment. Keep the older segment intact so its uncovered
-                # prefix cannot disappear. The new tail is represented by
-                # the existing hypothesis until a future window can replace
-                # it from the beginning.
+                # prefix cannot disappear.
                 continue
 
-            if not overlaps:
+            if not overlaps or replaceable:
                 kept.append(new)
-            else:
-                kept.extend(new_segments if False else [new])
 
         self.pending = sorted(
             kept,
@@ -430,10 +418,9 @@ class VadTemporalReconciler:
             segments,
             key=lambda item: (item.absolute_t0_ms, item.absolute_t1_ms),
         )
-        window_t0_ms = min(segment.absolute_t0_ms for segment in ordered)
         cutoff_ms = window_t1_ms - self.edge_margin_ms
 
-        self._merge_pending(ordered, window_t0_ms)
+        self._merge_pending(ordered)
 
         newly_committed: list[CommittedSegment] = []
         remaining: list[VadSegment] = []
