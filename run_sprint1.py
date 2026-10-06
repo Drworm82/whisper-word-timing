@@ -2,16 +2,20 @@
 """Run Sprint 1 around the existing transcribir.py wrapper.
 
 The existing STT wrapper remains the source of truth for Whisper execution.
-This runner only creates a reproducible session directory and timestamps
-completed stdout blocks when they arrive at this process.
+This runner creates a reproducible session directory, timestamps completed
+stdout blocks, and can optionally perform the latency references and fixed
+duration in the same terminal.
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import subprocess
 import sys
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -30,7 +34,44 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-root", type=Path, default=Path("sessions"))
     parser.add_argument("--wrapper", type=Path, default=Path("transcribir.py"))
     parser.add_argument("--resource-monitor", type=Path, default=Path("monitor_s1_resources.py"))
+    parser.add_argument(
+        "--latency-markers",
+        type=int,
+        choices=range(1, 6),
+        metavar="N",
+        help="Collect N mouth-to-log reference timestamps in this same terminal.",
+    )
+    parser.add_argument(
+        "--duration-minutes",
+        type=float,
+        help="Automatically stop after this many minutes from session start.",
+    )
     return parser
+
+
+def write_metadata(path: Path, metadata: dict) -> None:
+    path.write_text(
+        json.dumps(metadata, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def collect_latency_markers(output: Path, count: int) -> None:
+    print()
+    print("Sprint 1 — referencias de latencia")
+    print("Para cada referencia: ENTER e inmediatamente pronuncia una frase clara.")
+    print("Espera a que Whisper procese la frase antes de la siguiente.")
+    print()
+
+    with output.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["reference", "timestamp"])
+        for index in range(1, count + 1):
+            input(f"[{index}/{count}] ENTER justo antes de hablar...")
+            timestamp = datetime.now().astimezone().isoformat(timespec="milliseconds")
+            writer.writerow([index, timestamp])
+            fh.flush()
+            print(f"Referencia {index}: {timestamp}")
 
 
 def main() -> int:
@@ -64,10 +105,7 @@ def main() -> int:
             "no_fallback": True,
         },
     }
-    (session_dir / "session_meta.json").write_text(
-        json.dumps(metadata, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    write_metadata(session_dir / "session_meta.json", metadata)
 
     cmd = [
         sys.executable,
@@ -86,9 +124,12 @@ def main() -> int:
     print("Sprint 1 session:", session_dir)
     print("Wrapper:", args.wrapper)
     print("Comando:", " ".join(f'"{x}"' if " " in x else x for x in cmd))
-    print("La sesión continúa hasta Ctrl+C.")
+    if args.latency_markers:
+        print(f"Modo validación: {args.latency_markers} referencias de latencia.")
+    if args.duration_minutes:
+        print(f"Duración programada: {args.duration_minutes:g} minutos.")
+    print("La sesión está iniciando...")
 
-    started = False
     process = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -114,36 +155,67 @@ def main() -> int:
     assert process.stdout is not None
     assert process.stderr is not None
 
+    stop_requested = threading.Event()
+    reader_done = threading.Event()
+
+    def read_stdout() -> None:
+        started = False
+        try:
+            with transcript_path.open("w", encoding="utf-8", newline="") as transcript:
+                for raw_line in process.stdout:
+                    line = raw_line.replace("\x00", "").strip()
+                    if not line:
+                        continue
+                    if line.startswith("Comando:"):
+                        started = True
+                        continue
+                    if not started or line == "Interrumpido.":
+                        continue
+                    arrival = datetime.now().astimezone().isoformat(timespec="milliseconds")
+                    transcript.write(f"[{arrival}] {line}\n")
+                    transcript.flush()
+        finally:
+            reader_done.set()
+
+    stdout_thread = threading.Thread(target=read_stdout, daemon=True)
+    stdout_thread.start()
+
+    deadline = (
+        time.monotonic() + args.duration_minutes * 60
+        if args.duration_minutes is not None
+        else None
+    )
+
     try:
-        with transcript_path.open("w", encoding="utf-8", newline="") as transcript:
-            for raw_line in process.stdout:
-                line = raw_line.replace("\x00", "").strip()
-                if not line:
-                    continue
+        if args.latency_markers:
+            collect_latency_markers(
+                session_dir / "latency_markers.csv",
+                args.latency_markers,
+            )
+            print()
+            print("Referencias completadas. Continúa el audio de prueba.")
+            if deadline is not None:
+                print(f"El proceso se detendrá automáticamente al cumplir {args.duration_minutes:g} minutos.")
 
-                if line.startswith("Comando:"):
-                    started = True
-                    continue
+        if deadline is not None:
+            while process.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.5)
+            if process.poll() is None:
+                print("\nDuración completada; terminando la sesión...")
+                process.terminate()
+        else:
+            process.wait()
 
-                if not started or line == "Interrumpido.":
-                    continue
-
-                arrival = datetime.now().astimezone().isoformat(
-                    timespec="milliseconds"
-                )
-                # run_sprint1 is the sole owner of transcript_live.txt; the child
-                # wrapper is explicitly prevented from writing this file.
-                transcript.write(f"[{arrival}] {line}\n")
-                transcript.flush()
     except KeyboardInterrupt:
         print("\nInterrupción solicitada; terminando la sesión...")
         if process.poll() is None:
             process.terminate()
-        try:
-            process.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
+
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
 
     if resource_monitor.poll() is None:
         resource_monitor.terminate()
@@ -153,21 +225,24 @@ def main() -> int:
             resource_monitor.kill()
             resource_monitor.wait()
 
+    stdout_thread.join(timeout=5)
+
     stderr = process.stderr.read()
     if stderr.strip():
         print("\n[wrapper stderr]")
         print(stderr.rstrip())
 
-    return_code = process.wait()
+    return_code = process.returncode
     metadata["ended_at"] = datetime.now().astimezone().isoformat(timespec="milliseconds")
     metadata["return_code"] = return_code
-    (session_dir / "session_meta.json").write_text(
-        json.dumps(metadata, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    metadata["latency_markers"] = args.latency_markers or 0
+    metadata["duration_minutes_requested"] = args.duration_minutes
+    write_metadata(session_dir / "session_meta.json", metadata)
+
     print(f"Proceso terminado con código: {return_code}")
     print(f"Transcript: {transcript_path}")
     print(f"Raw stdout: {session_dir / 'raw_stdout.log'}")
+    print(f"Sesión completa: {session_dir}")
 
     return return_code
 
