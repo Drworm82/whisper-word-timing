@@ -226,7 +226,7 @@ def test_temporal_reconciler_preserves_pending_across_nonconsecutive_windows():
     later = [
         VadSegment(0, 10000, 150000, 160000, "segmento posterior"),
     ]
-    committed, partial = r.process_window(later, 160000)
+    committed, partial = r.process_window(later, 162000)
     assert [s.text for s in committed] == [
         "segmento pendiente",
         "segmento posterior",
