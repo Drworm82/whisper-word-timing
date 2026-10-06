@@ -16,19 +16,42 @@ from datetime import datetime
 from pathlib import Path
 
 
-def process_cpu_and_rss(pid: int) -> tuple[float | None, float | None]:
+def process_cpu_and_rss(pid: int, previous: tuple[float, float] | None, now: float) -> tuple[float | None, float | None, tuple[float, float] | None]:
+    if os.name != "nt":
+        return None, None, previous
+
+    script = (
+        f"$p=Get-Process -Id {pid} -ErrorAction SilentlyContinue; "
+        "if ($p) { Write-Output ($p.CPU.ToString([Globalization.CultureInfo]::InvariantCulture)); "
+        "Write-Output $p.WorkingSet64 }"
+    )
     try:
-        import psutil  # type: ignore
-    except ImportError:
-        return None, None
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None, None, previous
+
+    values = result.stdout.strip().splitlines()
+    if len(values) < 2:
+        return None, None, None
 
     try:
-        proc = psutil.Process(pid)
-        cpu = proc.cpu_percent(interval=None)
-        rss_mb = proc.memory_info().rss / (1024 * 1024)
-        return cpu, rss_mb
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
-        return None, None
+        cpu_seconds = float(values[0])
+        rss_mb = float(values[1]) / (1024 * 1024)
+    except ValueError:
+        return None, None, previous
+
+    cpu_percent = None
+    if previous is not None:
+        previous_cpu, previous_time = previous
+        elapsed = now - previous_time
+        if elapsed > 0:
+            cpu_percent = max(0.0, (cpu_seconds - previous_cpu) / elapsed * 100.0)
+    return cpu_percent, rss_mb, (cpu_seconds, now)
 
 
 def gpu_dedicated_mb() -> float | None:
@@ -87,8 +110,10 @@ def main() -> int:
             )
             fh.flush()
 
+        previous = None
         while True:
-            cpu, rss = process_cpu_and_rss(args.pid)
+            now = time.monotonic()
+            cpu, rss, previous = process_cpu_and_rss(args.pid, previous, now)
             gpu = gpu_dedicated_mb()
             writer.writerow(
                 [
