@@ -207,6 +207,17 @@ def normalized_words(text: str) -> list[str]:
     return [norm_word(word) for word in words(text)]
 
 
+def drop_leading_words(text: str, count: int) -> str:
+    """Remove a word prefix while preserving punctuation in the remainder."""
+    if count <= 0:
+        return text.strip()
+    pattern = re.compile(r"\b[\wÁÉÍÓÚÜÑáéíóúüñ]+\b(?:\s+|$)", re.UNICODE)
+    matches = list(pattern.finditer(text))
+    if count >= len(matches):
+        return ""
+    return text[matches[count - 1].end():].strip()
+
+
 def longest_prefix_overlap(previous: str, current: str, minimum_words: int = 3) -> int:
     prev = normalized_words(previous)
     curr = normalized_words(current)
@@ -237,8 +248,7 @@ class VadDeduplicator:
             return current_window
 
         overlap = longest_prefix_overlap(self.previous_window, current_window)
-        current_words = words(current_window)
-        new_text = " ".join(current_words[overlap:]).strip() if overlap else current_window
+        new_text = drop_leading_words(current_window, overlap) if overlap else current_window
 
         self.previous_window = current_window
         return new_text
