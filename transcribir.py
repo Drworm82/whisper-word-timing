@@ -300,7 +300,7 @@ def run_vad_stream(
     cmd = [
         str(exe), "-m", str(model), "-l", "es", "-c", str(capture_device),
         "-t", "4", "--step", "0", "--length", "30000",
-        "--vad-thold", "0.6", "-nf",
+        "--vad-thold", "0.6",
     ]
     print("Comando:", " ".join(cmd), flush=True)
 
