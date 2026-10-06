@@ -413,6 +413,40 @@ class VadTemporalReconciler:
         )
         return protected
 
+    def _commit_crossing_segment(
+        self,
+        segment: VadSegment,
+    ) -> CommittedSegment | None:
+        """Commit the new portion of a segment that crosses the stable horizon.
+
+        Segment timestamps are not word timestamps, so the only safe way to
+        split a segment at the committed horizon is to require a strong text
+        overlap with the already committed suffix. The overlap identifies the
+        repeated prefix; the remaining text is the new material.
+        """
+        if segment.absolute_t0_ms >= self.committed_horizon_ms:
+            return None
+        if segment.absolute_t1_ms <= self.committed_horizon_ms:
+            return None
+
+        overlap_words = longest_prefix_overlap(
+            self.committed_text,
+            segment.text,
+            minimum_words=3,
+        )
+        if overlap_words <= 0:
+            return None
+
+        new_text = drop_leading_words(segment.text, overlap_words)
+        if not new_text:
+            return None
+
+        return CommittedSegment(
+            t0_ms=self.committed_horizon_ms,
+            t1_ms=segment.absolute_t1_ms,
+            text=new_text,
+        )
+
     def process_window(
         self,
         segments: list[VadSegment],
@@ -440,9 +474,18 @@ class VadTemporalReconciler:
             if segment.absolute_t1_ms <= self.committed_horizon_ms:
                 continue
 
-            # A segment crossing the committed horizon cannot be emitted
-            # safely because its text also contains already committed audio.
+            # A segment may straddle the committed horizon. It can be
+            # emitted only when text alignment identifies the already
+            # committed prefix; otherwise keep it provisional.
             if segment.absolute_t0_ms < self.committed_horizon_ms:
+                crossing = self._commit_crossing_segment(segment)
+                if crossing is not None and segment.absolute_t1_ms <= cutoff_ms:
+                    self.committed.append(crossing)
+                    newly_committed.append(crossing)
+                    self.committed_horizon_ms = max(
+                        self.committed_horizon_ms, crossing.t1_ms
+                    )
+                    continue
                 remaining.append(segment)
                 continue
 
