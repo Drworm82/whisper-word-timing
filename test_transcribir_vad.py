@@ -232,3 +232,53 @@ def test_temporal_reconciler_preserves_pending_across_nonconsecutive_windows():
         "segmento posterior",
     ]
     assert partial == []
+
+def test_temporal_reconciler_resolves_pending_segment_crossing_committed_horizon():
+    r = VadTemporalReconciler(edge_margin_ms=1500)
+
+    # The stable horizon lands inside the next Whisper segment.
+    committed, _ = r.process_window(
+        [
+            VadSegment(
+                0, 9475,
+                216011, 225486,
+                "palabra uno dos tres",
+            )
+        ],
+        226986,
+    )
+    assert [s.text for s in committed] == ["palabra uno dos tres"]
+    assert r.committed_horizon_ms == 225486
+
+    # This is the shape observed in the real VAD log: the new hypothesis
+    # starts slightly before the stable horizon and extends beyond it.
+    pending, partial = r.process_window(
+        [
+            VadSegment(
+                0, 29500,
+                223424, 252924,
+                "uno dos tres cuatro cinco seis",
+            ),
+        ],
+        253424,
+    )
+    assert pending == []
+    assert [s.text for s in partial] == ["uno dos tres cuatro cinco seis"]
+
+    # A later window overlaps only the tail. The old provisional segment must
+    # not remain blocked forever; its repeated prefix is reconciled against
+    # the committed transcript and its new suffix is committed.
+    committed, partial = r.process_window(
+        [
+            VadSegment(
+                0, 22140,
+                250407, 272547,
+                "cinco seis seven ocho nueve",
+            ),
+        ],
+        280407,
+    )
+    assert [s.text for s in committed] == ["cuatro cinco seis"]
+    assert r.committed_horizon_ms == 252924
+    assert partial == []
+\n
