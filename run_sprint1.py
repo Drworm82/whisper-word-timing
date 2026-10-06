@@ -9,6 +9,7 @@ completed stdout blocks when they arrive at this process.
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 from datetime import datetime
@@ -47,6 +48,26 @@ def main() -> int:
     session_dir = args.output_root / session_name()
     session_dir.mkdir(parents=True, exist_ok=False)
     transcript_path = session_dir / "transcript_live.txt"
+    metadata = {
+        "session_dir": str(session_dir),
+        "capture_device": args.capture_device,
+        "whisper_stream": str(args.whisper_stream),
+        "model": str(args.model),
+        "wrapper": str(args.wrapper),
+        "started_at": datetime.now().astimezone().isoformat(timespec="milliseconds"),
+        "parameters": {
+            "language": "es",
+            "threads": 4,
+            "step_ms": 1000,
+            "length_ms": 8000,
+            "keep_ms": 1000,
+            "no_fallback": True,
+        },
+    }
+    (session_dir / "session_meta.json").write_text(
+        json.dumps(metadata, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
 
     cmd = [
         sys.executable,
