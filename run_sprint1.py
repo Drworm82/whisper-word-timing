@@ -23,36 +23,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Sprint 1 live transcript session runner."
     )
-    parser.add_argument(
-        "--whisper-stream",
-        type=Path,
-        required=True,
-        help="Path to the existing whisper-stream executable.",
-    )
-    parser.add_argument(
-        "--model",
-        type=Path,
-        required=True,
-        help="Path to ggml-large-v3-turbo.bin.",
-    )
-    parser.add_argument(
-        "--capture-device",
-        type=int,
-        default=2,
-        help="Capture device passed to transcribir.py (default: 2 = CABLE Output #2 in the current setup).",
-    )
-    parser.add_argument(
-        "--output-root",
-        type=Path,
-        default=Path("sessions"),
-        help="Root directory for reproducible Sprint 1 sessions.",
-    )
-    parser.add_argument(
-        "--wrapper",
-        type=Path,
-        default=Path("transcribir.py"),
-        help="Existing whisper-word-timing wrapper. Do not replace it for Sprint 1.",
-    )
+    parser.add_argument("--whisper-stream", type=Path, required=True)
+    parser.add_argument("--model", type=Path, required=True)
+    parser.add_argument("--capture-device", type=int, default=2)
+    parser.add_argument("--output-root", type=Path, default=Path("sessions"))
+    parser.add_argument("--wrapper", type=Path, default=Path("transcribir.py"))
     return parser
 
 
@@ -102,29 +77,38 @@ def main() -> int:
     assert process.stdout is not None
     assert process.stderr is not None
 
-    with transcript_path.open("w", encoding="utf-8", newline="") as transcript:
-        for raw_line in process.stdout:
-            line = raw_line.replace("\x00", "").strip()
-            if not line:
-                continue
+    try:
+        with transcript_path.open("w", encoding="utf-8", newline="") as transcript:
+            for raw_line in process.stdout:
+                line = raw_line.replace("\x00", "").strip()
+                if not line:
+                    continue
 
-            if line.startswith("Comando:"):
-                started = True
-                continue
+                if line.startswith("Comando:"):
+                    started = True
+                    continue
 
-            if not started:
-                continue
+                if not started or line == "Interrumpido.":
+                    continue
 
-            if line == "Interrumpido.":
-                continue
-
-            arrival = datetime.now().astimezone().isoformat(timespec="milliseconds")
-            transcript.write(f"[{arrival}] {line}\n")
-            transcript.flush()
+                arrival = datetime.now().astimezone().isoformat(
+                    timespec="milliseconds"
+                )
+                transcript.write(f"[{arrival}] {line}\n")
+                transcript.flush()
+    except KeyboardInterrupt:
+        print("\nInterrupción solicitada; terminando la sesión...")
+        if process.poll() is None:
+            process.terminate()
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
 
     stderr = process.stderr.read()
     if stderr.strip():
-        print("\n[whisper-stream stderr]")
+        print("\n[wrapper stderr]")
         print(stderr.rstrip())
 
     return_code = process.wait()
