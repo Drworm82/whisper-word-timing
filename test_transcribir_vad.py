@@ -57,3 +57,17 @@ def test_vad_uses_recent_history_when_previous_window_is_bad():
 def test_vad_suppresses_pathological_single_word_repetition():
     d = VadDeduplicator()
     assert d.emit_new("y y y y y") == ""
+
+
+def test_vad_does_not_match_an_interior_occurrence_as_boundary():
+    d = VadDeduplicator()
+    d.emit_new(
+        "Muy buenas tardes. La Universidad Nacional Autónoma de México, a través "
+        "del Programa Universitario de Gobierno, la Facultad de Economía y las "
+        "Facultades de Contaduría y Administración."
+    )
+    second = d.emit_new(
+        "La Facultad de Economía y las Facultades de Contaduría y Administración, "
+        "Ciencias Políticas y Sociales."
+    )
+    assert second == "Ciencias Políticas y Sociales."
