@@ -252,7 +252,7 @@ def test_temporal_reconciler_resolves_pending_segment_crossing_committed_horizon
 
     # This is the shape observed in the real VAD log: the new hypothesis
     # starts slightly before the stable horizon and extends beyond it.
-    pending, partial = r.process_window(
+    committed, partial = r.process_window(
         [
             VadSegment(
                 0, 29500,
@@ -262,7 +262,7 @@ def test_temporal_reconciler_resolves_pending_segment_crossing_committed_horizon
         ],
         253424,
     )
-    assert pending == []
+    assert committed == []
     assert [s.text for s in partial] == ["uno dos tres cuatro cinco seis"]
 
     # A later window overlaps only the tail. The old provisional segment must
@@ -271,9 +271,9 @@ def test_temporal_reconciler_resolves_pending_segment_crossing_committed_horizon
     committed, partial = r.process_window(
         [
             VadSegment(
-                0, 22140,
-                250407, 272547,
-                "cinco seis siete ocho nueve",
+                0, 2100,
+                250407, 252507,
+                "cinco seis",
             ),
         ],
         280407,
