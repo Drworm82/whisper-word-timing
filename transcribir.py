@@ -197,6 +197,141 @@ def reconcile_boundary(previous: str, current: str) -> tuple[str, str]:
     return previous, current
 
 
+
+VAD_SEGMENT_RE = re.compile(r"^\s*\[\d{2}:\d{2}:\d{2}\.\d{3}\s+-->\s+\d{2}:\d{2}:\d{2}\.\d{3}\]\s*(.*)$")
+VAD_START_RE = re.compile(r"^\s*###\s+Transcription\s+\d+\s+START\b", re.I)
+VAD_END_RE = re.compile(r"^\s*###\s+Transcription\s+\d+\s+END\b", re.I)
+
+
+def normalized_words(text: str) -> list[str]:
+    return [norm_word(word) for word in words(text)]
+
+
+def longest_prefix_overlap(previous: str, current: str, minimum_words: int = 3) -> int:
+    prev = normalized_words(previous)
+    curr = normalized_words(current)
+    if len(curr) < minimum_words or len(prev) < minimum_words:
+        return 0
+
+    for n in range(min(len(curr), len(prev)), minimum_words - 1, -1):
+        target = curr[:n]
+        for index in range(len(prev) - n + 1):
+            if prev[index:index + n] == target:
+                return n
+    return 0
+
+
+class VadDeduplicator:
+    """Remove the repeated prefix produced by overlapping VAD windows."""
+
+    def __init__(self) -> None:
+        self.previous_window = ""
+
+    def emit_new(self, current_window: str) -> str:
+        current_window = clean_text(current_window)
+        if not current_window:
+            return ""
+
+        if not self.previous_window:
+            self.previous_window = current_window
+            return current_window
+
+        overlap = longest_prefix_overlap(self.previous_window, current_window)
+        current_words = words(current_window)
+        new_text = " ".join(current_words[overlap:]).strip() if overlap else current_window
+
+        self.previous_window = current_window
+        return new_text
+
+
+def run_vad_stream(
+    exe: Path,
+    model: Path,
+    capture_device: int,
+    output_dir: Path,
+    write_transcript: bool = True,
+) -> int:
+    """Run official whisper-stream VAD mode and emit incremental text."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    configure_utf8_stdout()
+
+    raw_path = output_dir / "raw_stdout.log"
+    transcript_path = output_dir / "transcript_live.txt"
+    debug_path = output_dir / "live_debug.log"
+
+    if write_transcript:
+        transcript_path.write_text("", encoding="utf-8")
+    debug_path.write_text("", encoding="utf-8")
+
+    cmd = [
+        str(exe), "-m", str(model), "-l", "es", "-c", str(capture_device),
+        "-t", "4", "--step", "0", "--length", "30000",
+        "--vad-thold", "0.6", "-nf",
+    ]
+    print("Comando:", " ".join(cmd), flush=True)
+
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0
+    )
+
+    deduplicator = VadDeduplicator()
+    in_transcription = False
+    transcription_number = 0
+    transcription_lines: list[str] = []
+
+    try:
+        assert proc.stdout is not None
+        with (
+            raw_path.open("ab", buffering=0) as raw,
+            debug_path.open("a", encoding="utf-8", buffering=1) as debug,
+        ):
+            for raw_line in iter(proc.stdout.readline, b""):
+                raw.write(raw_line)
+                decoded = clean_ansi(raw_line.decode("utf-8", errors="replace")).rstrip("\r\n")
+                cleaned = clean_text(decoded)
+
+                if VAD_START_RE.match(cleaned):
+                    in_transcription = True
+                    transcription_lines = []
+                    match = re.search(r"Transcription\s+(\d+)", cleaned, re.I)
+                    transcription_number = int(match.group(1)) if match else transcription_number + 1
+                    continue
+
+                if in_transcription and VAD_END_RE.match(cleaned):
+                    in_transcription = False
+                    window = clean_text(" ".join(transcription_lines))
+                    new_text = deduplicator.emit_new(window)
+                    debug.write(
+                        f"VAD_TRANSCRIPTION {transcription_number}: "
+                        f"window_chars={len(window)} new_chars={len(new_text)}: {new_text}\n"
+                    )
+                    debug.flush()
+                    if new_text:
+                        write_block(
+                            new_text,
+                            transcript_path if write_transcript else None,
+                        )
+                    continue
+
+                if in_transcription:
+                    segment = VAD_SEGMENT_RE.match(decoded)
+                    if segment:
+                        text = clean_text(segment.group(1))
+                        if text:
+                            transcription_lines.append(text)
+
+    except KeyboardInterrupt:
+        print("\nInterrumpido.", flush=True)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    return proc.returncode or 0
+
 def write_block(text: str, transcript_path: Path | None) -> None:
     text = clean_text(text)
     if not text or is_bad_hallucination(text):
@@ -396,6 +531,7 @@ def main() -> int:
     ap.add_argument("--capture-device", type=int, default=2)
     ap.add_argument("--output-dir", type=Path, default=Path("salida"))
     ap.add_argument("--no-transcript", action="store_true", help="Do not write transcript_live.txt; keep transcript ownership with the caller.")
+    ap.add_argument("--vad", action="store_true", help="Use VAD sliding-window mode.")
     args = ap.parse_args()
 
     if args.selftest:
@@ -408,6 +544,8 @@ def main() -> int:
     if not args.model.exists():
         raise SystemExit(f"No existe el modelo: {args.model}")
 
+    if args.vad:
+        return run_vad_stream(args.whisper_stream, args.model, args.capture_device, args.output_dir, write_transcript=not args.no_transcript)
     return run_stream(args.whisper_stream, args.model, args.capture_device, args.output_dir, write_transcript=not args.no_transcript)
 
 
