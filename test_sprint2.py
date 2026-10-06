@@ -18,7 +18,7 @@ def test_gap_strictly_below_threshold_stays_in_same_utterance():
     result = group_utterances(
         [
             seg("s1", 0, 1000, "hola"),
-            seg("s1", 1800, 2500, "mundo"),
+            seg("s1", 1799, 2500, "mundo"),
         ],
         gap_s=0.8,
     )
