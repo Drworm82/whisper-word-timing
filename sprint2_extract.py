@@ -277,8 +277,8 @@ def summarize_candidates(rows: list[dict]) -> dict:
             (float(r["t1_ms"]) - float(r["t0_ms"])) / 1000.0
             for r in gap_rows
         ]
-        questions_r1 = sum(r["r1"] == "1" for r in gap_rows)
-        questions_r2 = sum(r["r2"] == "1" for r in gap_rows)
+        questions_r1 = sum(r["r1"].casefold() == "true" for r in gap_rows)
+        questions_r2 = sum(r["r2"].casefold() == "true" for r in gap_rows)
         report["gaps"][str(gap)] = {
             "utterances": len(gap_rows),
             "duration_s": {
@@ -289,7 +289,7 @@ def summarize_candidates(rows: list[dict]) -> dict:
             "r1_count": questions_r1,
             "r2_count": questions_r2,
             "question_count_or": sum(
-                r["heuristic_question"] == "1" for r in gap_rows
+                r["heuristic_question"].casefold() == "true" for r in gap_rows
             ),
             "long_utterances_ge_30s": sum(d >= 30.0 for d in durations),
         }
