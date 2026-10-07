@@ -20,6 +20,7 @@ from transcribir import (
     is_bad_hallucination,
     parse_vad_segment,
     reconcile_boundary,
+    words,
 )
 
 
@@ -78,8 +79,9 @@ def parse_live_debug_committed(
     path: Path,
     edge_margin_ms: float = 1500.0,
 ) -> list[TranscriptSegment]:
-    """Use Sprint 1's recorded committed text as the offline input."""
-    committed: list[TranscriptSegment] = []
+    """Use committed text with real VAD segment timestamps."""
+    committed_records: list[tuple[float, float, str]] = []
+    vad_segments: list[VadSegment] = []
 
     committed_re = re.compile(
         r"^VAD_TRANSCRIPTION\s+\d+:\s+"
@@ -96,29 +98,74 @@ def parse_live_debug_committed(
         errors="replace",
     ).splitlines():
         line = raw_line.strip()
+
         match = committed_re.match(line)
-        if not match:
+        if match:
+            committed_chars = int(match.group(4))
+            text = match.group(7).strip()
+            if committed_chars > 0 and text:
+                committed_records.append(
+                    (
+                        float(match.group(1)),
+                        float(match.group(6)),
+                        text,
+                    )
+                )
             continue
 
-        t0_ms = float(match.group(1))
-        t1_ms = float(match.group(2))
-        committed_chars = int(match.group(4))
-        horizon_ms = float(match.group(6))
-        text = match.group(7).strip()
+        if line.startswith("VAD_SEGMENT "):
+            segment = parse_vad_segment(line, 0.0)
+            if segment is not None and segment.text.strip():
+                vad_segments.append(segment)
 
-        if committed_chars <= 0 or not text:
+    committed_records.sort(key=lambda item: item[1])
+    vad_segments.sort(key=lambda item: (item.absolute_t0_ms, item.absolute_t1_ms))
+
+    def normalized_tokens(text: str) -> list[str]:
+        return [token.casefold() for token in words(text)]
+
+    def locate_text(
+        text: str,
+        start_index: int,
+    ) -> tuple[int, int] | None:
+        target = normalized_tokens(text)
+        if not target:
+            return None
+
+        for i in range(start_index, len(vad_segments)):
+            flattened: list[str] = []
+            for j in range(i, len(vad_segments)):
+                flattened.extend(normalized_tokens(vad_segments[j].text))
+                if len(flattened) < len(target):
+                    continue
+                for offset in range(0, len(flattened) - len(target) + 1):
+                    if flattened[offset:offset + len(target)] == target:
+                        return i, j
+                if len(flattened) > len(target) + 40:
+                    break
+        return None
+
+    committed: list[TranscriptSegment] = []
+    search_index = 0
+
+    for _window_t0_ms, _horizon_ms, text in committed_records:
+        located = locate_text(text, search_index)
+        if located is None:
             continue
 
-        start_ms = committed[-1].t1_ms if committed else t0_ms
-        end_ms = max(start_ms, horizon_ms)
+        start_index, end_index = located
+        start_segment = vad_segments[start_index]
+        end_segment = vad_segments[end_index]
+
         committed.append(
             TranscriptSegment(
                 session_id=path.parent.name,
-                t0_ms=start_ms,
-                t1_ms=end_ms,
+                t0_ms=start_segment.absolute_t0_ms,
+                t1_ms=end_segment.absolute_t1_ms,
                 text=text,
             )
         )
+        search_index = end_index + 1
 
     return [
         segment
