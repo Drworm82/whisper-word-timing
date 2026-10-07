@@ -82,13 +82,13 @@ def parse_live_debug_committed(
     committed: list[TranscriptSegment] = []
 
     committed_re = re.compile(
-        r"^VAD_TRANSCRIPTION\\s+\\d+:\\s+"
-        r"t0_ms=([0-9.]+)\\s+"
-        r"t1_ms=([0-9.]+)\\s+"
-        r"window_chars=([0-9]+)\\s+"
-        r"committed_chars=([0-9]+)\\s+"
-        r"partial_segments=([0-9]+)\\s+"
-        r"committed_horizon_ms=([0-9.]+):\\s*(.*)$"
+        r"^VAD_TRANSCRIPTION\s+\d+:\s+"
+        r"t0_ms=([0-9.]+)\s+"
+        r"t1_ms=([0-9.]+)\s+"
+        r"window_chars=([0-9]+)\s+"
+        r"committed_chars=([0-9]+)\s+"
+        r"partial_segments=([0-9]+)\s+"
+        r"committed_horizon_ms=([0-9.]+):\s*(.*)$"
     )
 
     for raw_line in path.read_text(
