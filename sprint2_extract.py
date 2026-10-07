@@ -74,62 +74,72 @@ VAD_DEBUG_SEGMENT_RE = re.compile(
 )
 
 
-VAD_DEBUG_COMMITTED_RE = re.compile(
-    r"^VAD_TRANSCRIPTION\\s+\\d+:\\s+"
-    r"t0_ms=([0-9.]+)\\s+t1_ms=([0-9.]+)\\b"
-    r".*?committed_chars=([0-9]+)\\s+"
-    r"partial_segments=([0-9]+)\\s+"
-    r"committed_horizon_ms=([0-9.]+):\\s*(.*)$"
-)
-
-
 def parse_live_debug_committed(
     path: Path,
     edge_margin_ms: float = 1500.0,
 ) -> list[TranscriptSegment]:
-    """Read the exact committed text emitted by Sprint 1.
+    """Reconstruct Sprint 1 committed segments without altering their text.
 
-    The live debug artifact already records the reconciler's committed
-    output. Replaying the raw VAD segments here is a second reconciliation
-    pass and can change boundaries or punctuation. Sprint 2 should consume
-    the committed evidence produced by Sprint 1.
+    Sprint 1's temporal reconciler is the authority for segment timestamps.
+    Sprint 2 must not run its boundary text reconciler again because that
+    cleanup can remove punctuation that is meaningful to R1 question
+    detection. Pathological hallucinations are filtered, but committed
+    segment boundaries and punctuation are preserved.
     """
-    committed: list[TranscriptSegment] = []
+    reconciler = VadTemporalReconciler(edge_margin_ms=edge_margin_ms)
+    current_t1_ms: float | None = None
+    current_segments: list[VadSegment] = []
+    committed: list[CommittedSegment] = []
+
+    def flush_window() -> None:
+        nonlocal current_t1_ms, current_segments, committed
+        if current_t1_ms is None:
+            return
+        newly_committed, _ = reconciler.process_window(
+            current_segments,
+            current_t1_ms,
+        )
+        committed.extend(newly_committed)
+        current_t1_ms = None
+        current_segments = []
+
     for raw_line in path.read_text(
         encoding="utf-8",
         errors="replace",
     ).splitlines():
         line = raw_line.strip()
-        match = VAD_DEBUG_COMMITTED_RE.match(line)
-        if not match:
+
+        transcription = VAD_DEBUG_TRANSCRIPTION_RE.match(line)
+        if transcription:
+            flush_window()
+            current_t1_ms = float(transcription.group(2))
             continue
 
-        t0_ms = float(match.group(1))
-        t1_ms = float(match.group(2))
-        committed_chars = int(match.group(3))
-        horizon_ms = float(match.group(6))
-        text = match.group(7).strip()
-
-        if committed_chars <= 0 or not text:
-            continue
-
-        # A debug commit line represents newly committed material. Its exact
-        # word-level start is not recorded, so anchor it at the previous
-        # committed horizon. This preserves chronological order and the
-        # measured end time without inventing word timestamps.
-        start_ms = committed[-1].t1_ms if committed else t0_ms
-        end_ms = max(start_ms, horizon_ms, t1_ms)
-        committed.append(
-            TranscriptSegment(
-                session_id=path.parent.name,
-                t0_ms=start_ms,
-                t1_ms=end_ms,
-                text=text,
+        segment = VAD_DEBUG_SEGMENT_RE.match(line)
+        if segment and current_t1_ms is not None:
+            current_segments.append(
+                VadSegment(
+                    relative_t0_ms=float(segment.group(1)),
+                    relative_t1_ms=float(segment.group(2)),
+                    absolute_t0_ms=float(segment.group(3)),
+                    absolute_t1_ms=float(segment.group(4)),
+                    text=segment.group(5).strip(),
+                )
             )
+
+    flush_window()
+
+    committed.sort(key=lambda item: (item.t0_ms, item.t1_ms))
+    return [
+        TranscriptSegment(
+            session_id=path.parent.name,
+            t0_ms=segment.t0_ms,
+            t1_ms=segment.t1_ms,
+            text=segment.text.strip(),
         )
-
-    return stabilize_committed_segments(committed)
-
+        for segment in committed
+        if segment.text.strip() and not is_bad_hallucination(segment.text)
+    ]
 
 
 def stabilize_committed_segments(segments: list[TranscriptSegment]) -> list[TranscriptSegment]:
