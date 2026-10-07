@@ -127,6 +127,114 @@ def detect_question(text: str) -> QuestionDetection:
     r2 = _starts_with_interrogative(cleaned)
     return QuestionDetection(r1=r1, r2=r2, is_question=r1 or r2)
 
+@dataclass(frozen=True)
+class QuestionCandidate:
+    session_id: str
+    utterance_index: int
+    t0_ms: float
+    t1_ms: float
+    text: str
+    detection_rule: str
+
+
+def _char_span_to_time(
+    utterance: Utterance,
+    start: int,
+    end: int,
+) -> tuple[float, float]:
+    """Map an utterance text span back to its source segment envelope."""
+    offset = 0
+    first_t0 = utterance.t0_ms
+    last_t1 = utterance.t1_ms
+    found_start = False
+    mapped_t0 = first_t0
+    mapped_t1 = last_t1
+
+    for segment in utterance.segments:
+        segment_start = offset
+        segment_end = offset + len(segment.text)
+        if not found_start and start < segment_end:
+            mapped_t0 = segment.t0_ms
+            found_start = True
+        if found_start and end <= segment_end:
+            mapped_t1 = segment.t1_ms
+            return mapped_t0, mapped_t1
+        offset = segment_end + 1
+
+    return mapped_t0, mapped_t1
+
+
+def extract_question_candidates(utterance: Utterance) -> list[QuestionCandidate]:
+    """Locate explicit interrogative spans inside an utterance.
+
+    R1 is preferred when punctuation gives an explicit question span.
+    R2 can supply a conservative leading interrogative span when R1 is absent.
+    """
+    text = utterance.text
+    candidates: list[QuestionCandidate] = []
+
+    explicit = list(re.finditer(r"¿[^?\n]{1,300}\?", text, flags=re.UNICODE))
+    if explicit:
+        for match in explicit:
+            question_text = _clean(match.group(0))
+            t0_ms, t1_ms = _char_span_to_time(
+                utterance, match.start(), match.end()
+            )
+            candidates.append(
+                QuestionCandidate(
+                    session_id=utterance.session_id,
+                    utterance_index=utterance.index,
+                    t0_ms=t0_ms,
+                    t1_ms=t1_ms,
+                    text=question_text,
+                    detection_rule="R1",
+                )
+            )
+        return candidates
+
+    # A bare question mark is weaker than ¿...? but still belongs to R1.
+    bare = list(re.finditer(r"[^.!?\n]{2,300}\?", text, flags=re.UNICODE))
+    for match in bare:
+        question_text = _clean(match.group(0))
+        if not _starts_with_interrogative(question_text):
+            continue
+        t0_ms, t1_ms = _char_span_to_time(
+            utterance, match.start(), match.end()
+        )
+        candidates.append(
+            QuestionCandidate(
+                session_id=utterance.session_id,
+                utterance_index=utterance.index,
+                t0_ms=t0_ms,
+                t1_ms=t1_ms,
+                text=question_text,
+                detection_rule="R1+R2",
+            )
+        )
+    if candidates:
+        return candidates
+
+    if _starts_with_interrogative(text):
+        match = re.match(r"(.+?)(?:[.!?]+|$)", text, flags=re.UNICODE)
+        if match:
+            question_text = _clean(match.group(1))
+            if question_text:
+                t0_ms, t1_ms = _char_span_to_time(
+                    utterance, match.start(1), match.end(1)
+                )
+                candidates.append(
+                    QuestionCandidate(
+                        session_id=utterance.session_id,
+                        utterance_index=utterance.index,
+                        t0_ms=t0_ms,
+                        t1_ms=t1_ms,
+                        text=question_text,
+                        detection_rule="R2",
+                    )
+                )
+
+    return candidates
+
 
 def group_utterances(
     segments: Iterable[TranscriptSegment],
