@@ -78,65 +78,45 @@ def parse_live_debug_committed(
     path: Path,
     edge_margin_ms: float = 1500.0,
 ) -> list[TranscriptSegment]:
-    """Reconstruct Sprint 1 committed segments without altering their text.
-
-    Sprint 1's temporal reconciler is the authority for segment timestamps.
-    Sprint 2 must not run its boundary text reconciler again because that
-    cleanup can remove punctuation that is meaningful to R1 question
-    detection. Pathological hallucinations are filtered, but committed
-    segment boundaries and punctuation are preserved.
-    """
-    reconciler = VadTemporalReconciler(edge_margin_ms=edge_margin_ms)
-    current_t1_ms: float | None = None
-    current_segments: list[VadSegment] = []
-    committed: list[CommittedSegment] = []
-
-    def flush_window() -> None:
-        nonlocal current_t1_ms, current_segments, committed
-        if current_t1_ms is None:
-            return
-        newly_committed, _ = reconciler.process_window(
-            current_segments,
-            current_t1_ms,
-        )
-        committed.extend(newly_committed)
-        current_t1_ms = None
-        current_segments = []
+    """Use Sprint 1's recorded committed text as the offline input."""
+    committed: list[TranscriptSegment] = []
 
     for raw_line in path.read_text(
         encoding="utf-8",
         errors="replace",
     ).splitlines():
         line = raw_line.strip()
-
-        transcription = VAD_DEBUG_TRANSCRIPTION_RE.match(line)
-        if transcription:
-            flush_window()
-            current_t1_ms = float(transcription.group(2))
+        if not line.startswith("VAD_TRANSCRIPTION "):
+            continue
+        if "committed_chars=" not in line or "committed_horizon_ms=" not in line:
             continue
 
-        segment = VAD_DEBUG_SEGMENT_RE.match(line)
-        if segment and current_t1_ms is not None:
-            current_segments.append(
-                VadSegment(
-                    relative_t0_ms=float(segment.group(1)),
-                    relative_t1_ms=float(segment.group(2)),
-                    absolute_t0_ms=float(segment.group(3)),
-                    absolute_t1_ms=float(segment.group(4)),
-                    text=segment.group(5).strip(),
-                )
+        try:
+            prefix, text = line.split(": ", 1)
+            fields = prefix.split()
+            t0_ms = float(fields[3].split("=")[1])
+            t1_ms = float(fields[4].split("=")[1])
+            committed_chars = int(fields[6].split("=")[1])
+            horizon_ms = float(fields[8].split("=")[1])
+        except (IndexError, ValueError):
+            continue
+
+        if committed_chars <= 0 or not text.strip():
+            continue
+
+        start_ms = committed[-1].t1_ms if committed else t0_ms
+        end_ms = max(start_ms, horizon_ms, t1_ms)
+        committed.append(
+            TranscriptSegment(
+                session_id=path.parent.name,
+                t0_ms=start_ms,
+                t1_ms=end_ms,
+                text=text.strip(),
             )
-
-    flush_window()
-
-    committed.sort(key=lambda item: (item.t0_ms, item.t1_ms))
-    return [
-        TranscriptSegment(
-            session_id=path.parent.name,
-            t0_ms=segment.t0_ms,
-            t1_ms=segment.t1_ms,
-            text=segment.text.strip(),
         )
+
+    return [
+        segment
         for segment in committed
         if segment.text.strip() and not is_bad_hallucination(segment.text)
     ]
