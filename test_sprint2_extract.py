@@ -93,3 +93,26 @@ def test_stabilize_committed_segments_drops_pathological_repetition():
     ]
 
     assert stabilize_committed_segments(segments) == []
+
+
+def test_write_candidates_exports_question_spans(tmp_path: Path):
+    from sprint2 import TranscriptSegment
+    from sprint2_extract import write_candidates
+
+    output = tmp_path / "candidates.csv"
+    segments = [
+        TranscriptSegment(
+            "s1",
+            0,
+            12000,
+            "Este diplomado busca responder varias preguntas, pero lo más importante, ¿por qué es tan complejo gobernar?",
+        ),
+    ]
+
+    rows_written, question_rows = write_candidates(output, "s1", segments)
+
+    assert rows_written == 5
+    assert len(question_rows) == 5
+    assert all(row["question_text"] == "¿por qué es tan complejo gobernar?" for row in question_rows)
+    assert all(row["detection_rule"] == "R1" for row in question_rows)
+    assert output.exists()
