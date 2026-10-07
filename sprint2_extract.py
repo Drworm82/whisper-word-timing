@@ -110,7 +110,7 @@ def parse_live_debug_committed(
             continue
 
         start_ms = committed[-1].t1_ms if committed else t0_ms
-        end_ms = max(start_ms, horizon_ms, t1_ms)
+        end_ms = max(start_ms, horizon_ms)
         committed.append(
             TranscriptSegment(
                 session_id=path.parent.name,
