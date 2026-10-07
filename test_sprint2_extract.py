@@ -37,6 +37,30 @@ def test_live_debug_replay_uses_recorded_committed_text(tmp_path):
     assert segments[0].text == 'Hola mundo.'
 
 
+def test_live_debug_committed_text_uses_matching_vad_timestamps(tmp_path: Path):
+    p = tmp_path / "live_debug.log"
+    p.write_text(
+        "VAD_TRANSCRIPTION 0: t0_ms=0.0 t1_ms=30000.0 "
+        "window_chars=11 committed_chars=11 partial_segments=0 "
+        "committed_horizon_ms=6000.0: Hola mundo.\n"
+        "VAD_TRANSCRIPTION 1: t0_ms=5000.0 t1_ms=35000.0 "
+        "window_chars=10 committed_chars=10 partial_segments=0 "
+        "committed_horizon_ms=11000.0: ¿Qué pasa?\n"
+        "VAD_SEGMENT 0.0: rel_t0_ms=0.0 rel_t1_ms=6000.0 "
+        "abs_t0_ms=0.0 abs_t1_ms=6000.0: Hola mundo.\n"
+        "VAD_SEGMENT 1.0: rel_t0_ms=6000.0 rel_t1_ms=11000.0 "
+        "abs_t0_ms=6000.0 abs_t1_ms=11000.0: ¿Qué pasa?\n",
+        encoding="utf-8",
+    )
+
+    segments = parse_live_debug_committed(p)
+
+    assert [(s.t0_ms, s.t1_ms, s.text) for s in segments] == [
+        (0.0, 6000.0, "Hola mundo."),
+        (6000.0, 11000.0, "¿Qué pasa?"),
+    ]
+
+
 def test_stabilize_committed_segments_removes_repeated_boundary():
     from sprint2 import TranscriptSegment
     from sprint2_extract import stabilize_committed_segments
