@@ -12,7 +12,13 @@ import json
 import re
 from pathlib import Path
 
-from sprint2 import GAP_CANDIDATES_S, TranscriptSegment, detect_question, group_utterances
+from sprint2 import (
+    GAP_CANDIDATES_S,
+    TranscriptSegment,
+    detect_question,
+    extract_question_candidates,
+    group_utterances,
+)
 from transcribir import (
     CommittedSegment,
     VadSegment,
@@ -224,12 +230,14 @@ def write_candidates(
     output: Path,
     session_id: str,
     segments: list[TranscriptSegment],
-) -> int:
+) -> tuple[int, list[dict]]:
     rows = []
+    question_rows: list[dict] = []
     for gap_s in GAP_CANDIDATES_S:
         utterances = group_utterances(segments, gap_s=gap_s)
         for utterance in utterances:
             detection = detect_question(utterance.text)
+            question_candidates = extract_question_candidates(utterance)
             rows.append(
                 {
                     "session_id": session_id,
@@ -241,6 +249,7 @@ def write_candidates(
                     "r1": detection.r1,
                     "r2": detection.r2,
                     "heuristic_question": detection.is_question,
+                    "question_candidate_count": len(question_candidates),
                     "gold_question_label": "",
                     "gold_type": "",
                     "ambiguous": "",
@@ -248,19 +257,48 @@ def write_candidates(
                     "text": utterance.text,
                 }
             )
+            for candidate in question_candidates:
+                question_rows.append(
+                    {
+                        "session_id": session_id,
+                        "gap_s": gap_s,
+                        "utterance_id": f"{session_id}:{gap_s}:{utterance.index}",
+                        "utterance_t0_ms": utterance.t0_ms,
+                        "utterance_t1_ms": utterance.t1_ms,
+                        "question_t0_ms": candidate.t0_ms,
+                        "question_t1_ms": candidate.t1_ms,
+                        "detection_rule": candidate.detection_rule,
+                        "question_text": candidate.text,
+                    }
+                )
 
     output.parent.mkdir(parents=True, exist_ok=True)
     fields = [
         "session_id", "gap_s", "utterance_id", "t0_ms", "t1_ms",
         "trigger_ms", "r1", "r2", "heuristic_question",
-        "gold_question_label", "gold_type", "ambiguous", "notes", "text",
+        "question_candidate_count", "gold_question_label", "gold_type",
+        "ambiguous", "notes", "text",
     ]
     with output.open("w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
         writer.writerows(rows)
-    return len(rows)
+    return len(rows), question_rows
 
+
+def write_question_candidates(output: Path, rows: list[dict]) -> int:
+    fields = [
+        "session_id", "gap_s", "utterance_id",
+        "utterance_t0_ms", "utterance_t1_ms",
+        "question_t0_ms", "question_t1_ms",
+        "detection_rule", "question_text",
+    ]
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+    return len(rows)
 
 
 def summarize_candidates(rows: list[dict]) -> dict:
@@ -343,11 +381,19 @@ def main() -> int:
 
         if segments:
             candidate_path = args.output.with_name(f"{args.output.stem}_{name}{args.output.suffix}")
-            rows_written = write_candidates(
+            rows_written, question_rows = write_candidates(
                 candidate_path,
                 name,
                 segments,
             )
+            question_path = args.output.with_name(
+                f"{args.output.stem}_questions_{name}.csv"
+            )
+            question_rows_written = write_question_candidates(
+                question_path,
+                question_rows,
+            )
+            info["question_candidates"] = question_rows_written
             total_rows += rows_written
             all_rows.extend(load_candidate_rows(candidate_path))
 
