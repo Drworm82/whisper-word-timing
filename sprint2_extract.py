@@ -81,9 +81,14 @@ def parse_live_debug_committed(
     """Use Sprint 1's recorded committed text as the offline input."""
     committed: list[TranscriptSegment] = []
 
-    field_re = re.compile(
-        r"(t0_ms|t1_ms|window_chars|committed_chars|partial_segments|"
-        r"committed_horizon_ms)=([0-9.]+)"
+    committed_re = re.compile(
+        r"^VAD_TRANSCRIPTION\\s+\\d+:\\s+"
+        r"t0_ms=([0-9.]+)\\s+"
+        r"t1_ms=([0-9.]+)\\s+"
+        r"window_chars=([0-9]+)\\s+"
+        r"committed_chars=([0-9]+)\\s+"
+        r"partial_segments=([0-9]+)\\s+"
+        r"committed_horizon_ms=([0-9.]+):\\s*(.*)$"
     )
 
     for raw_line in path.read_text(
@@ -91,26 +96,17 @@ def parse_live_debug_committed(
         errors="replace",
     ).splitlines():
         line = raw_line.strip()
-        if not line.startswith("VAD_TRANSCRIPTION "):
-            continue
-        if "committed_chars=" not in line or "committed_horizon_ms=" not in line:
-            continue
-
-        try:
-            prefix, text = line.split(": ", 1)
-        except ValueError:
+        match = committed_re.match(line)
+        if not match:
             continue
 
-        fields = dict(field_re.findall(prefix))
-        try:
-            t0_ms = float(fields["t0_ms"])
-            t1_ms = float(fields["t1_ms"])
-            committed_chars = int(fields["committed_chars"])
-            horizon_ms = float(fields["committed_horizon_ms"])
-        except (KeyError, ValueError):
-            continue
+        t0_ms = float(match.group(1))
+        t1_ms = float(match.group(2))
+        committed_chars = int(match.group(4))
+        horizon_ms = float(match.group(6))
+        text = match.group(7).strip()
 
-        if committed_chars <= 0 or not text.strip():
+        if committed_chars <= 0 or not text:
             continue
 
         start_ms = committed[-1].t1_ms if committed else t0_ms
@@ -120,7 +116,7 @@ def parse_live_debug_committed(
                 session_id=path.parent.name,
                 t0_ms=start_ms,
                 t1_ms=end_ms,
-                text=text.strip(),
+                text=text,
             )
         )
 
