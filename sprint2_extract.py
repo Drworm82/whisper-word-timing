@@ -114,9 +114,17 @@ def parse_live_debug_committed(
             continue
 
         if line.startswith("VAD_SEGMENT "):
-            segment = parse_vad_segment(line, 0.0)
-            if segment is not None and segment.text.strip():
-                vad_segments.append(segment)
+            segment_match = VAD_DEBUG_SEGMENT_RE.match(line)
+            if segment_match:
+                vad_segments.append(
+                    VadSegment(
+                        relative_t0_ms=float(segment_match.group(1)),
+                        relative_t1_ms=float(segment_match.group(2)),
+                        absolute_t0_ms=float(segment_match.group(3)),
+                        absolute_t1_ms=float(segment_match.group(4)),
+                        text=segment_match.group(5).strip(),
+                    )
+                )
 
     committed_records.sort(key=lambda item: item[1])
     vad_segments.sort(key=lambda item: (item.absolute_t0_ms, item.absolute_t1_ms))
