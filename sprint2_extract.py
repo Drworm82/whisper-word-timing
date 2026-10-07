@@ -81,6 +81,11 @@ def parse_live_debug_committed(
     """Use Sprint 1's recorded committed text as the offline input."""
     committed: list[TranscriptSegment] = []
 
+    field_re = re.compile(
+        r"(t0_ms|t1_ms|window_chars|committed_chars|partial_segments|"
+        r"committed_horizon_ms)=([0-9.]+)"
+    )
+
     for raw_line in path.read_text(
         encoding="utf-8",
         errors="replace",
@@ -93,12 +98,16 @@ def parse_live_debug_committed(
 
         try:
             prefix, text = line.split(": ", 1)
-            fields = prefix.split()
-            t0_ms = float(fields[3].split("=")[1])
-            t1_ms = float(fields[4].split("=")[1])
-            committed_chars = int(fields[6].split("=")[1])
-            horizon_ms = float(fields[8].split("=")[1])
-        except (IndexError, ValueError):
+        except ValueError:
+            continue
+
+        fields = dict(field_re.findall(prefix))
+        try:
+            t0_ms = float(fields["t0_ms"])
+            t1_ms = float(fields["t1_ms"])
+            committed_chars = int(fields["committed_chars"])
+            horizon_ms = float(fields["committed_horizon_ms"])
+        except (KeyError, ValueError):
             continue
 
         if committed_chars <= 0 or not text.strip():
