@@ -7,6 +7,8 @@ from sprint2 import (
     evaluate_question_detector,
     evaluate_utterance_boundaries,
     group_utterances,
+    extract_question_candidates,
+    Utterance,
 )
 
 
@@ -108,6 +110,52 @@ def test_r1_and_r2_are_evaluated_independently():
     assert result.r1 is True
     assert result.r2 is False
     assert result.is_question is True
+
+
+def make_utterance(text, t0=0, t1=10000):
+    return Utterance(
+        session_id="s1",
+        index=0,
+        t0_ms=t0,
+        t1_ms=t1,
+        trigger_ms=t1 + 800,
+        segments=(seg("s1", t0, t1, text),),
+        text=text,
+    )
+
+
+def test_extract_question_from_middle_of_long_utterance():
+    utterance = make_utterance(
+        "El contexto es importante. Lo más importante, ¿por qué es tan complejo gobernar?"
+    )
+    candidates = extract_question_candidates(utterance)
+    assert len(candidates) == 1
+    assert candidates[0].text == "¿por qué es tan complejo gobernar?"
+    assert candidates[0].detection_rule == "R1"
+    assert candidates[0].t0_ms == 0
+    assert candidates[0].t1_ms == 10000
+
+
+def test_extract_multiple_explicit_questions():
+    utterance = make_utterance("¿Qué pasó? Y después, ¿cómo seguimos?")
+    candidates = extract_question_candidates(utterance)
+    assert [c.text for c in candidates] == ["¿Qué pasó?", "¿cómo seguimos?"]
+    assert all(c.detection_rule == "R1" for c in candidates)
+
+
+def test_extract_leading_r2_question_without_question_marks():
+    utterance = make_utterance("Cómo funciona este sistema en la práctica")
+    candidates = extract_question_candidates(utterance)
+    assert len(candidates) == 1
+    assert candidates[0].text == "Cómo funciona este sistema en la práctica"
+    assert candidates[0].detection_rule == "R2"
+
+
+def test_extract_does_not_turn_embedded_unaccented_que_into_question():
+    utterance = make_utterance(
+        "Los coordinadores dijeron que han contribuido a este esfuerzo."
+    )
+    assert extract_question_candidates(utterance) == []
 
 
 def test_question_metrics_cover_tp_fp_fn():
