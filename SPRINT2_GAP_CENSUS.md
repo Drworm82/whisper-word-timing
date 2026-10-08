@@ -5,7 +5,7 @@ Descriptive audit instrument for the utterance-boundary experiment.
 It does not modify the detector, candidate G values, utterance grouping,
 question detection, or gold labels.
 
-## Fixed bins
+## Fixed positive-gap bins
 
 - <0.8s
 - 0.8-1.0s
@@ -15,8 +15,11 @@ question detection, or gold labels.
 - 3.0-4.0s
 - >=4.0s
 
-Bins are left-closed/right-open except the final bin. Negative gaps are
-reported separately as INVALID_NEGATIVE_GAP.
+Positive bins are left-closed/right-open except the final bin.
+
+Negative intervals are not treated as invalid data. They are explicitly
+classified as OVERLAP, because consecutive committed segments can overlap
+in time.
 
 ## Command
 
@@ -26,5 +29,6 @@ Outputs:
 - sprint2_gap_census_20261007_123139.csv
 - sprint2_gap_census_summary_20261007_123139.json
 
-The CSV contains every consecutive committed-segment gap, timestamps,
-duration, bin, and neighboring text. No manual labeling or sampling occurs.
+The CSV contains every consecutive committed-segment interval, timestamps,
+duration, kind, bin, and neighboring text. No manual labeling or sampling
+occurs.
